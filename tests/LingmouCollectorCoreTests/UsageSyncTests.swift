@@ -54,7 +54,7 @@ final class UsageSyncTests: XCTestCase {
     }
 
     /// 同一模型的不同叫法合并为一个键：Kimi K3 在 Kimi Code 记作 k3（或
-    /// kimi-code/k3）、Hermes 记作 kimi-k3、Kimi Work 记作 k3-agent。
+    /// kimi-code/k3）、Hermes 记作 kimi-k3、Kimi Work 记作 k3-agent 及旧内部 ID。
     func testMergedDailyMergesK3Aliases() {
         let merged = UsageSync.mergedDaily([
             [
@@ -62,12 +62,45 @@ final class UsageSyncTests: XCTestCase {
                 day("2026-08-15", "claude", model: "k3", input: 1, output: 2, cache: 3),
                 day("2026-08-15", "hermes", model: "kimi-k3", input: 100, output: 0, cache: 0),
                 day("2026-08-15", "kimi-work", model: "k3-agent", input: 1000, output: 0, cache: 0),
+                day("2026-08-15", "kimi-work", model: "k3-agent-ultra", input: 10000),
+                day("2026-08-15", "kimi-work", model: "k3-agent-swarm", input: 100000),
             ]
         ])
-        XCTAssertEqual(merged.byModel["2026-08-15"]?["kimi-k3"]?.input, 1111)
-        XCTAssertEqual(merged.byModel["2026-08-15"]?["kimi-k3"]?.cache, 3)
-        XCTAssertNil(merged.byModel["2026-08-15"]?["k3"])
-        XCTAssertNil(merged.byModel["2026-08-15"]?["k3-agent"])
+        XCTAssertEqual(merged.byModel["2026-08-15"]?["kimi-k3"]?.input, 111111)
+        XCTAssertEqual(merged.byModel["2026-08-15"]?["kimi-k3"]?.cache, 9)
+        for alias in ["k3", "k3-agent", "k3-agent-ultra", "k3-agent-swarm"] {
+            XCTAssertNil(merged.byModel["2026-08-15"]?[alias])
+        }
+    }
+
+    func testMergedDailyMergesK28PreviewAliases() {
+        let merged = UsageSync.mergedDaily([
+            [
+                day("2026-10-30", "kimi-work", model: "k2d8-preview", input: 10),
+                day("2026-10-30", "kimi-work", model: "k2d6-agent", input: 1),
+                day("2026-10-30", "kimi-work", model: "k28-preview", input: 100),
+                day("2026-10-30", "kimi-work", model: "k28-agent-preview", input: 1000),
+            ]
+        ])
+        XCTAssertEqual(merged.byModel["2026-10-30"]?["k2.8-preview"]?.input, 1111)
+        for alias in ["k2d8-preview", "k2d6-agent", "k28-preview", "k28-agent-preview"] {
+            XCTAssertNil(merged.byModel["2026-10-30"]?[alias])
+        }
+    }
+
+    func testMergedDailyMergesK31ProAliases() {
+        let merged = UsageSync.mergedDaily([
+            [
+                day("2026-10-30", "kimi", model: "kimi-code/k3.1-pro", input: 10, output: 20, cache: 30),
+                day("2026-10-30", "kimi-work", model: "k3d1-agent", input: 1, output: 2, cache: 3),
+                day("2026-10-30", "kimi", model: "k3.1-pro-highspeed", input: 100),
+            ]
+        ])
+        XCTAssertEqual(merged.byModel["2026-10-30"]?["k3.1-pro"]?.input, 11)
+        XCTAssertEqual(merged.byModel["2026-10-30"]?["k3.1-pro"]?.output, 22)
+        XCTAssertEqual(merged.byModel["2026-10-30"]?["k3.1-pro"]?.cache, 33)
+        XCTAssertEqual(merged.byModel["2026-10-30"]?["k3.1-pro-highspeed"]?.input, 100)
+        XCTAssertNil(merged.byModel["2026-10-30"]?["k3d1-agent"])
     }
 
     /// 模型名归一：大小写与路径前缀合并为同一键，空名归入未知桶

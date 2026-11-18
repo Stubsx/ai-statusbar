@@ -10,7 +10,7 @@ final class SettingsStore: ObservableObject {
     static let tools = [("codex", "Codex"), ("kimi", "Kimi Code"), ("kimi-work", "Kimi Work"),
                         ("claude", "Claude Code"), ("claude-desktop", "Claude Desktop"),
                         ("hermes", "Hermes"), ("zcode", "ZCode"),
-                        ("dsh", "DSH")]
+                        ("dsh", "DSH"), ("antigravity", "Antigravity")]
     static let busyOptions = [60, 180, 300, 600, 900, 1800]
     static let offlineOptions: [(String, Int)] = [("1 小时", 3600), ("2 小时", 7200), ("3 小时", 10800),
                                                   ("6 小时", 21600), ("12 小时", 43200), ("从不", 0)]

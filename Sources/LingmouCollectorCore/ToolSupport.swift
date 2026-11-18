@@ -22,6 +22,8 @@ public enum ToolSupport {
             return ToolCapabilities(eventPhases: ["ended"], quota: true)
         case "dsh":
             return ToolCapabilities(eventPhases: ["ended"], navigation: "application")
+        case "antigravity":
+            return ToolCapabilities(eventPhases: ["ended", "interrupted"], quota: true, navigation: "application")
         default:
             return ToolCapabilities(usage: false, navigation: "unsupported")
         }
@@ -41,6 +43,7 @@ public enum ToolSupport {
         case "hermes": return environment.path(".hermes", "state.db")
         case "zcode": return environment.path(".zcode")
         case "dsh": return environment.path(".dsh")
+        case "antigravity": return environment.path(".gemini", "antigravity")
         default: return ""
         }
     }

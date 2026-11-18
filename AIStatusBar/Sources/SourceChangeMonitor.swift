@@ -13,6 +13,7 @@ final class SourceChangeMonitor {
     init(home: String = NSHomeDirectory(), onChange: @escaping () -> Void) {
         self.onChange = onChange
         let roots = [".codex", ".kimi-code", ".claude", ".hermes", ".zcode", ".dsh",
+                     ".gemini/antigravity", ".gemini/antigravity-cli", ".gemini/antigravity-ide",
                      "Library/Application Support/kimi-desktop"].map { home + "/" + $0 }
         var context = FSEventStreamContext(version: 0,
             info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
@@ -29,6 +30,9 @@ final class SourceChangeMonitor {
         FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
             | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot))
         let databaseRoots = [".hermes/state.db", ".zcode/cli/db/db.sqlite",
+            ".gemini/antigravity/conversation_summaries.db",
+            ".gemini/antigravity-cli/conversation_summaries.db",
+            ".gemini/antigravity-ide/conversation_summaries.db",
             "Library/Application Support/kimi-desktop/daimon-share/daimon/agents/main/sessions/hosted-logical/conversations.sqlite"]
         databases = databaseRoots.flatMap { [home + "/" + $0, home + "/" + $0 + "-wal"] }
         pollDatabases(notify: false)
@@ -72,6 +76,10 @@ final class SourceChangeMonitor {
         }
         if path.contains("/kimi-desktop/") {
             return path.contains("/sessions/") || path.hasSuffix("conversation-statuses.json")
+        }
+        if path.contains("/.gemini/antigravity") {
+            return path.contains("/conversations/") || path.contains("/brain/")
+                || path.contains("/annotations/") || path.contains("conversation_summaries.db")
         }
         return path.contains("/.kimi-code/sessions/") || path.contains("/.claude/projects/")
             || path.contains("/.dsh/storages/") || path.contains("/.dsh/sessions/")

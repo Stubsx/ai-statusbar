@@ -195,6 +195,52 @@ final class UsageSpeedTests: XCTestCase {
         XCTAssertEqual(data.tools["codex"]?.output, 40, "task_complete 不得重复计入用量")
     }
 
+    func testKimiWorkSessionSpeedUsesConversationKey() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let now: TimeInterval = 2_000_000_000
+        let support = home.appendingPathComponent(
+            "Library/Application Support/kimi-desktop/daimon-share/daimon")
+        let sessionDirectory = support.appendingPathComponent(
+            "runtime/kimi-code/home/sessions/workspace/conv-main")
+        let wire = sessionDirectory.appendingPathComponent("agents/main/wire.jsonl")
+        try write(
+            """
+            {"type":"turn.prompt","time":\(Int64((now - 10) * 1_000))}
+            {"type":"context.append_loop_event","event":{"type":"step.begin","uuid":"step-1","turnId":"1"},"time":\(Int64((now - 10) * 1_000))}
+            {"type":"usage.record","time":\(Int64(now * 1_000)),"model":"k3","usage":{"inputOther":5,"output":10,"inputCacheRead":0}}
+            {"type":"context.append_loop_event","event":{"type":"step.end","uuid":"step-1","turnId":"1","usage":{"inputOther":5,"output":10,"inputCacheRead":0},"llmStreamDurationMs":4000},"time":\(Int64(now * 1_000))}
+            """ + "\n", to: wire)
+        try touch(wire, at: now)
+
+        let databasePath = support.appendingPathComponent(
+            "agents/main/sessions/hosted-logical/conversations.sqlite")
+        try FileManager.default.createDirectory(
+            at: databasePath.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let database = try SQLiteDatabase(path: databasePath.path)
+        try database.execute(
+            "CREATE TABLE conversations(conversation_key TEXT, kernel_session_dir TEXT)")
+        let conversationKey = "agent:main:main:conversation:abc"
+        try database.execute(
+            "INSERT INTO conversations VALUES(?,?)",
+            binds: [.text(conversationKey), .text(sessionDirectory.path)])
+
+        let data = try XCTUnwrap(
+            UsageCollector(
+                environment: CollectorEnvironment(homeDirectory: home.path, now: now),
+                files: FileSupport()
+            ).collect())
+        let session = try XCTUnwrap(
+            data.speed?.sessions?.first { $0.tool == "kimi-work" })
+        XCTAssertEqual(session.sessionId, conversationKey)
+        XCTAssertEqual(session.latest.sessionId, conversationKey)
+        XCTAssertEqual(session.tps, 2.5)
+        XCTAssertEqual(session.firstTokenSeconds, 6)
+        XCTAssertEqual(
+            data.speed?.recent.first { $0.tool == "kimi-work" }?.sessionId, "conv-main",
+            "原始请求明细继续保留日志来源 ID")
+    }
+
     func testCodexSpeedBackfillDoesNotDoubleCountDailyUsage() throws {
         let home = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: home) }

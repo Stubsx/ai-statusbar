@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Read-only convenience views for Lingmou's local collector JSON."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+
+__version__ = "1.0.0"
+DEFAULT_COLLECTOR = "/Applications/灵眸.app/Contents/Resources/lingmou-collector"
+
+
+class DataError(Exception):
+    pass
+
+
+def print_json(value):
+    print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def clean_text(value):
+    return " ".join(str(value or "").split())
+
+
+def format_time(timestamp):
+    if timestamp is None:
+        return "未知"
+    try:
+        return datetime.fromtimestamp(float(timestamp)).astimezone().strftime(
+            "%Y-%m-%d %H:%M:%S %Z"
+        )
+    except (TypeError, ValueError, OSError, OverflowError):
+        return "未知"
+
+
+def format_number(value):
+    try:
+        return f"{int(value or 0):,}"
+    except (TypeError, ValueError, OverflowError):
+        return "0"
+
+
+def usage_text(entry):
+    entry = entry or {}
+    return (
+        f"输入 {format_number(entry.get('input'))} · "
+        f"输出 {format_number(entry.get('output'))} · "
+        f"缓存 {format_number(entry.get('cache'))} tokens"
+    )
+
+
+def token_total(entry):
+    entry = entry or {}
+    return sum(int(entry.get(key) or 0) for key in ("input", "output", "cache"))
+
+
+def find_collector(explicit=None):
+    candidates = [
+        explicit,
+        os.environ.get("LINGMOU_COLLECTOR"),
+        DEFAULT_COLLECTOR,
+        shutil.which("lingmou-collector"),
+    ]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = Path(candidate).expanduser()
+        if path.is_file() and os.access(str(path), os.X_OK):
+            return str(path)
+    raise DataError(
+        "找不到可执行的灵眸采集器。请先安装 /Applications/灵眸.app，"
+        "或用 --collector 指定 lingmou-collector；也可以设置 LINGMOU_COLLECTOR。"
+    )
+
+
+def load_snapshot(args):
+    if args.input:
+        if args.refresh:
+            raise DataError("--input 与 --refresh 不能同时使用。")
+        try:
+            with Path(args.input).expanduser().open("r", encoding="utf-8") as handle:
+                return json.load(handle)
+        except FileNotFoundError:
+            raise DataError(f"快照不存在：{args.input}")
+        except (OSError, json.JSONDecodeError) as error:
+            raise DataError(f"无法读取快照：{error}")
+
+    collector = find_collector(args.collector)
+    command = [collector, "--json"]
+    if args.refresh:
+        command.append("--refresh")
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=120, check=False
+        )
+    except subprocess.TimeoutExpired:
+        raise DataError("采集器运行超过 120 秒；可稍后重试，或用 --input 读取已有快照。")
+    except OSError as error:
+        raise DataError(f"无法运行采集器：{error}")
+    if result.returncode != 0:
+        detail = clean_text(result.stderr) or f"退出码 {result.returncode}"
+        raise DataError(f"采集失败：{detail}")
+    try:
+        snapshot = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise DataError(f"采集器没有返回有效 JSON：{error}")
+    if not isinstance(snapshot, dict):
+        raise DataError("采集器返回的 JSON 顶层不是对象。")
+    return snapshot
+
+
+def usage_snapshot(snapshot, merged=False):
+    key = "usage_merged" if merged else "usage"
+    data = snapshot.get(key)
+    if not isinstance(data, dict):
+        scope = "多设备合并" if merged else "本机"
+        raise DataError(f"当前快照没有{scope}用量数据。")
+    return data
+
+
+def usage_period(snapshot, period, merged=False):
+    data = usage_snapshot(snapshot, merged)
+    if period == "today":
+        return data
+    key = {"7d": "weekly", "30d": "monthly"}[period]
+    selected = data.get(key)
+    if not isinstance(selected, dict):
+        raise DataError(f"当前快照没有 {period} 聚合数据。")
+    return selected
+
+
+def filter_usage_tools(tools, requested):
+    if not requested:
+        return tools
+    needle = requested.casefold()
+    exact = [key for key in tools if key.casefold() == needle]
+    matches = exact or [key for key in tools if needle in key.casefold()]
+    if len(matches) != 1:
+        available = "、".join(sorted(tools)) or "无"
+        if not matches:
+            raise DataError(f"没有匹配的工具“{requested}”。可用标识：{available}")
+        raise DataError(f"工具“{requested}”匹配不唯一：{'、'.join(sorted(matches))}")
+    return {matches[0]: tools[matches[0]]}
+
+
+def usage_view(snapshot, period, merged=False, tool=None):
+    selected = usage_period(snapshot, period, merged)
+    tools = filter_usage_tools(selected.get("tools") or {}, tool)
+    total = selected.get("total") or {}
+    if tool:
+        total = next(iter(tools.values()))
+    return {
+        "scope": "merged" if merged else "local",
+        "period": period,
+        "date": selected.get("date"),
+        "total": total,
+        "tools": tools,
+        "models": selected.get("models") or {},
+    }
+
+
+def quota_view(snapshot):
+    rows = []
+    for tool in snapshot.get("tools") or []:
+        quota = tool.get("quota")
+        if not isinstance(quota, dict):
+            continue
+        rows.append(
+            {
+                "tool": tool.get("key"),
+                "name": tool.get("name"),
+                "plan": quota.get("plan"),
+                "updated_at": quota.get("updated_at"),
+                "notice": quota.get("notice"),
+                "windows": quota.get("windows") or [],
+            }
+        )
+    return rows
+
+
+def render_status(snapshot):
+    print(f"采集时间：{format_time(snapshot.get('collected_at'))}")
+    tools = snapshot.get("tools") or []
+    if not tools:
+        print("当前没有工具状态。")
+        return
+    labels = {"busy": "工作中", "idle": "空闲", "off": "未运行"}
+    for tool in tools:
+        state = tool.get("state") or "unknown"
+        count = int(tool.get("busy_count") or 0)
+        suffix = f"，{count} 个会话" if count else ""
+        print(f"- {tool.get('name') or tool.get('key')}：{labels.get(state, state)}{suffix}")
+        detail = clean_text(tool.get("detail"))
+        if detail:
+            print(f"  {detail}")
+        title = clean_text(tool.get("latest_title"))
+        if title:
+            age = clean_text(tool.get("latest_age"))
+            print(f"  最近任务：{title}{f'（{age}）' if age else ''}")
+
+
+def render_usage(view):
+    period_labels = {"today": "今日", "7d": "近 7 日（含今日）", "30d": "近 30 日（含今日）"}
+    scope = "多设备合并" if view["scope"] == "merged" else "本机"
+    print(f"{scope}{period_labels[view['period']]}用量：{usage_text(view['total'])}")
+    tools = view["tools"]
+    if not tools:
+        print("没有分工具用量记录。")
+    else:
+        print("分工具：")
+        for key, entry in sorted(tools.items(), key=lambda item: token_total(item[1]), reverse=True):
+            print(f"- {key}：{usage_text(entry)}")
+    models = view["models"]
+    if models:
+        print("分模型：")
+        for key, entry in sorted(models.items(), key=lambda item: token_total(item[1]), reverse=True):
+            print(f"- {key or '未知模型'}：{usage_text(entry)}")
+
+
+def render_quota(rows):
+    if not rows:
+        print("当前没有可用配额数据。")
+        return
+    for row in rows:
+        plan = f"（{clean_text(row.get('plan'))}）" if row.get("plan") else ""
+        print(f"- {row.get('name') or row.get('tool')}{plan}")
+        for window in row.get("windows") or []:
+            percent = window.get("used_percent")
+            percent_text = f"{float(percent):.1f}%" if percent is not None else "未知"
+            print(
+                f"  {window.get('label') or window.get('kind')}：已用 {percent_text} · "
+                f"重置 {format_time(window.get('resets_at'))}"
+            )
+        if row.get("notice"):
+            print(f"  提示：{clean_text(row['notice'])}")
+
+
+def render_summary(snapshot, merged=False):
+    render_status(snapshot)
+    print()
+    render_usage(usage_view(snapshot, "today", merged))
+    print()
+    print("配额：")
+    render_quota(quota_view(snapshot))
+
+
+def speed_records(snapshot, view, tool=None, limit=20):
+    speed = usage_snapshot(snapshot).get("speed") or {}
+    records = speed.get(view) or []
+    if tool:
+        if view == "models":
+            raise DataError("分模型速度无法按工具筛选；请改用 --view recent 或 --view sessions。")
+        needle = tool.casefold()
+        records = [row for row in records if needle in str(row.get("tool") or "").casefold()]
+    return records[:limit]
+
+
+def render_speed(records, view):
+    if not records:
+        print("当前没有匹配的速度记录。")
+        return
+    if view == "models":
+        for row in records:
+            parts = []
+            if row.get("generation_tps") is not None:
+                parts.append(
+                    f"生成 {row['generation_tps']:.1f} TPS（{row.get('generation_samples') or 0} 个样本）"
+                )
+            if row.get("average_tps") is not None:
+                parts.append(
+                    f"整轮 {row['average_tps']:.1f} TPS（{row.get('average_samples') or 0} 个样本）"
+                )
+            print(f"- {row.get('model') or '未知模型'}：{' · '.join(parts) or '暂无有效速度'}")
+        return
+    if view == "sessions":
+        for row in records:
+            parts = []
+            if row.get("tps") is not None:
+                parts.append(f"平均 {row['tps']:.1f} TPS（{row.get('metric_kind')}）")
+            if row.get("first_token_seconds") is not None:
+                parts.append(f"平均首词 {row['first_token_seconds']:.2f} 秒")
+            parts.append(f"{row.get('request_count') or 0} 个请求")
+            print(f"- {row.get('tool')} / {row.get('session_id')}：{' · '.join(parts)}")
+        return
+    for row in records:
+        parts = [f"输出 {format_number(row.get('output_tokens'))} tokens"]
+        started = row.get("started_at")
+        first = row.get("first_token_at")
+        finished = row.get("finished_at")
+        if started is not None and first is not None:
+            parts.append(f"首词 {float(first) - float(started):.2f} 秒")
+        if first is not None and finished is not None and finished > first:
+            parts.append(f"生成 {row.get('output_tokens', 0) / (finished - first):.1f} TPS")
+        if started is not None and finished is not None and finished > started:
+            parts.append(f"整轮 {row.get('output_tokens', 0) / (finished - started):.1f} TPS")
+        print(
+            f"- {format_time(finished)} · {row.get('tool')} / {row.get('model') or '未知模型'} · "
+            + " · ".join(parts)
+        )
+
+
+def cost_view(snapshot, period, merged=False):
+    cost = snapshot.get("cost") or {}
+    key = "merged" if merged else "local"
+    periods = cost.get(key)
+    if not isinstance(periods, dict):
+        scope = "多设备合并" if merged else "本机"
+        raise DataError(f"当前没有{scope}费用估算；请先在灵眸设置中开启“预估 API 费用”。")
+    period_key = {"today": "today", "7d": "weekly", "30d": "monthly"}[period]
+    estimate = periods.get(period_key)
+    if not isinstance(estimate, dict):
+        raise DataError(f"当前没有 {period} 费用估算。")
+    return {
+        "scope": key,
+        "period": period,
+        "estimate": estimate,
+        "usd_to_cny": cost.get("usd_to_cny"),
+        "source": cost.get("source"),
+        "price_updated_at": cost.get("price_updated_at"),
+    }
+
+
+def render_cost(view):
+    estimate = view["estimate"]
+    amount = float(estimate.get("amount_usd") or 0)
+    scope = "多设备合并" if view["scope"] == "merged" else "本机"
+    labels = {"today": "今日", "7d": "近 7 日", "30d": "近 30 日"}
+    text = f"{scope}{labels[view['period']]}预估 API 费用：${amount:.4f} USD"
+    if view.get("usd_to_cny") is not None:
+        text += f"（约 ¥{amount * float(view['usd_to_cny']):.2f} CNY）"
+    print(text)
+    print(
+        f"已计价 tokens：{format_number(estimate.get('priced_tokens'))} / "
+        f"总 tokens：{format_number(estimate.get('total_tokens'))}"
+    )
+    unpriced = estimate.get("unpriced_models") or []
+    if unpriced:
+        print(f"未计价模型：{'、'.join(unpriced)}")
+    print("这是按公开 API 单价计算的估算，不是订阅或服务商实际账单。")
+
+
+def add_common(parser):
+    parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    parser.add_argument("--refresh", action="store_true", help="绕过读取缓存并重新采集")
+    parser.add_argument("--collector", help="指定 lingmou-collector 路径")
+    parser.add_argument("--input", help="读取已有 JSON 快照，不运行采集器")
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="lingmou-data", description="只读查询灵眸汇总的本机 AI 工具状态、用量和配额。"
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    summary = commands.add_parser("summary", help="查看状态、今日用量与配额总览")
+    add_common(summary)
+    summary.add_argument("--merged", action="store_true", help="今日用量使用多设备合并数据")
+
+    status = commands.add_parser("status", help="查看各工具当前状态和最近任务")
+    add_common(status)
+
+    usage = commands.add_parser("usage", help="查看分工具、分模型 Token 用量")
+    add_common(usage)
+    usage.add_argument("--period", choices=("today", "7d", "30d"), default="today")
+    usage.add_argument("--merged", action="store_true", help="使用多设备合并用量")
+    usage.add_argument("--tool", help="按工具标识筛选，支持唯一的部分匹配")
+
+    quota = commands.add_parser("quota", help="查看账号配额和重置时间")
+    add_common(quota)
+
+    speed = commands.add_parser("speed", help="查看本机请求级 TPS 和首词耗时")
+    add_common(speed)
+    speed.add_argument("--view", choices=("models", "recent", "sessions"), default="models")
+    speed.add_argument("--tool", help="按工具筛选 recent/sessions")
+    speed.add_argument("--limit", type=int, default=20, help="最多显示多少条，默认 20")
+
+    cost = commands.add_parser("cost", help="查看公开 API 单价费用估算")
+    add_common(cost)
+    cost.add_argument("--period", choices=("today", "7d", "30d"), default="today")
+    cost.add_argument("--merged", action="store_true", help="使用多设备合并用量估算")
+
+    raw = commands.add_parser("raw", help="输出采集器完整 JSON 快照")
+    add_common(raw)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    if getattr(args, "limit", 1) < 1:
+        raise DataError("--limit 必须大于 0。")
+    snapshot = load_snapshot(args)
+    if args.command == "raw" or args.json:
+        if args.command == "raw":
+            output = snapshot
+        elif args.command == "summary":
+            output = {
+                "collected_at": snapshot.get("collected_at"),
+                "updated_at": snapshot.get("updated_at"),
+                "tools": snapshot.get("tools") or [],
+                "usage": usage_view(snapshot, "today", args.merged),
+                "quota": quota_view(snapshot),
+            }
+        elif args.command == "status":
+            output = {
+                "collected_at": snapshot.get("collected_at"),
+                "tools": snapshot.get("tools") or [],
+            }
+        elif args.command == "usage":
+            output = usage_view(snapshot, args.period, args.merged, args.tool)
+        elif args.command == "quota":
+            output = quota_view(snapshot)
+        elif args.command == "speed":
+            output = speed_records(snapshot, args.view, args.tool, args.limit)
+        elif args.command == "cost":
+            output = cost_view(snapshot, args.period, args.merged)
+        print_json(output)
+        return
+    if args.command == "summary":
+        render_summary(snapshot, args.merged)
+    elif args.command == "status":
+        render_status(snapshot)
+    elif args.command == "usage":
+        render_usage(usage_view(snapshot, args.period, args.merged, args.tool))
+    elif args.command == "quota":
+        render_quota(quota_view(snapshot))
+    elif args.command == "speed":
+        render_speed(speed_records(snapshot, args.view, args.tool, args.limit), args.view)
+    elif args.command == "cost":
+        render_cost(cost_view(snapshot, args.period, args.merged))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except DataError as error:
+        print(f"lingmou-data：{error}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

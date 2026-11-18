@@ -20,6 +20,7 @@ struct QuotaCollector {
         var kimi: ToolQuota?
         var kimiWork: ToolQuota?
         var zcode: ToolQuota?
+        var antigravity: ToolQuota?
         var onlineQuotaEnabled: Bool
         var kimiQuotaSeparated: Bool
         var kimiCodingTokenMtime: TimeInterval
@@ -58,7 +59,7 @@ struct QuotaCollector {
         {
             return [
                 "codex": cached.codex, "kimi": cached.kimi, "kimi-work": cached.kimiWork,
-                "zcode": cached.zcode,
+                "zcode": cached.zcode, "antigravity": cached.antigravity,
             ]
         }
 
@@ -68,6 +69,7 @@ struct QuotaCollector {
         var kimiWork: ToolQuota? =
             settings.onlineQuota ? kimiWorkQuota(previous: old?.kimiWork) : nil
         var zcode: ToolQuota? = settings.onlineQuota ? zcodeQuota() : nil
+        var antigravity: ToolQuota? = settings.onlineQuota ? antigravityQuota() : nil
         if sameMode {
             if codex == nil { codex = old?.codex }
             if kimi == nil, kimiCodingCredentialExists, let previous = old?.kimi,
@@ -77,6 +79,7 @@ struct QuotaCollector {
             }
             if kimiWork == nil, kimiWorkInstalled { kimiWork = old?.kimiWork }
             if zcode == nil { zcode = old?.zcode }
+            if antigravity == nil { antigravity = old?.antigravity }
         }
         // Kimi Code 徽标优先用订阅档位名（如 Allegro，随 Kimi Work 凭证获得并缓存于其 plan）；
         // 没有 Kimi Work 的机器取不到，回退 Coding API 的原始等级（如 LEVEL_ADVANCED）。
@@ -89,6 +92,7 @@ struct QuotaCollector {
             kimi: kimi,
             kimiWork: kimiWork,
             zcode: zcode,
+            antigravity: antigravity,
             onlineQuotaEnabled: settings.onlineQuota,
             kimiQuotaSeparated: true,
             kimiCodingTokenMtime: codingTokenTime,
@@ -96,7 +100,8 @@ struct QuotaCollector {
             kimiDecryptEnabled: settings.kimiTokenDecrypt
         )
         writeCache(value, path: cachePath)
-        return ["codex": codex, "kimi": kimi, "kimi-work": kimiWork, "zcode": zcode]
+        return ["codex": codex, "kimi": kimi, "kimi-work": kimiWork, "zcode": zcode,
+                "antigravity": antigravity]
     }
 
     private func readCache(_ path: String) -> CachedQuota? {
@@ -115,6 +120,7 @@ struct QuotaCollector {
             kimi: decodeQuota("kimi"),
             kimiWork: decodeQuota("kimi-work") ?? decodeQuota("kimi_work"),
             zcode: decodeQuota("zcode"),
+            antigravity: decodeQuota("antigravity"),
             onlineQuotaEnabled: JSONValue.bool(
                 object["_online_quota_enabled"] ?? object["online_quota_enabled"]) ?? false,
             kimiQuotaSeparated: JSONValue.bool(
@@ -145,6 +151,7 @@ struct QuotaCollector {
                 "kimi": object(cache.kimi),
                 "kimi-work": object(cache.kimiWork),
                 "zcode": object(cache.zcode),
+                "antigravity": object(cache.antigravity),
                 "_online_quota_enabled": cache.onlineQuotaEnabled,
                 "_kimi_quota_separated": cache.kimiQuotaSeparated,
                 "_kimi_token_decrypt": cache.kimiDecryptEnabled,
@@ -653,6 +660,18 @@ struct QuotaCollector {
         return JSONValue.string(goods["title"])
     }
 
+    private func antigravityQuota() -> ToolQuota? {
+        guard let processes else { return nil }
+        return AntigravityQuotaCollector(
+            environment: environment, processes: processes,
+            request: { request in
+                self.request(
+                    url: request.url?.absoluteString ?? "", method: request.httpMethod ?? "POST",
+                    headers: request.allHTTPHeaderFields ?? [:], body: request.httpBody)
+            }
+        ).collect()
+    }
+
     private func zcodeQuota() -> ToolQuota? {
         guard let credential = zcodeCredential(),
             let object = request(
@@ -774,16 +793,51 @@ struct QuotaCollector {
         if let requestOverride { return requestOverride(request) }
         let semaphore = DispatchSemaphore(value: 0)
         let result = LockedBox<JSONObject?>(nil)
-        URLSession.shared.dataTask(with: request) { data, response, _ in
+        let loopback = url.scheme == "https" && url.host == "127.0.0.1"
+        let session: URLSession
+        if loopback {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.connectionProxyDictionary = [:]
+            session = URLSession(
+                configuration: configuration, delegate: LoopbackURLSessionDelegate(), delegateQueue: nil)
+        } else {
+            session = URLSession.shared
+        }
+        session.dataTask(with: request) { data, response, _ in
             if let status = (response as? HTTPURLResponse)?.statusCode,
                 (200..<300).contains(status),
-                let data
+                let data, !loopback || data.count <= 1_000_000
             {
                 result.set(JSONValue.object(from: data))
             }
             semaphore.signal()
         }.resume()
-        _ = semaphore.wait(timeout: .now() + 9)
+        _ = semaphore.wait(timeout: .now() + request.timeoutInterval + 1)
+        if loopback { session.finishTasksAndInvalidate() }
         return result.get()
+    }
+}
+
+private final class LoopbackURLSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.host == "127.0.0.1",
+              challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust
+        else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }

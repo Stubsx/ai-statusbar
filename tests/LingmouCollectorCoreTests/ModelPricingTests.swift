@@ -35,6 +35,42 @@ final class ModelPricingTests: XCTestCase {
         XCTAssertNil(ModelPricing.catalogID(for: "k3-agent", prices: prices))
     }
 
+    func testAntigravityEffortAliasesUseExactBaseModelPrices() {
+        let prices = [
+            "google/gemini-4-carbon": ModelUnitPrice(
+                input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
+            "google/gemini-4-argon": ModelUnitPrice(
+                input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
+            "google/gemini-4-hydrogen": ModelUnitPrice(
+                input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
+            "google/gemini-3.8-flash": ModelUnitPrice(
+                input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
+            "anthropic/claude-opus-5-5": ModelUnitPrice(
+                input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
+        ]
+        XCTAssertEqual(ModelPricing.catalogID(for: "gemini-4-carbon-medium", prices: prices),
+                       "google/gemini-4-carbon")
+        XCTAssertEqual(ModelPricing.catalogID(for: "gemini-4-argon-high", prices: prices),
+                       "google/gemini-4-argon")
+        XCTAssertEqual(ModelPricing.catalogID(for: "gemini-4-hydrogen-xhigh", prices: prices),
+                       "google/gemini-4-hydrogen")
+        XCTAssertEqual(ModelPricing.catalogID(for: "gemini-3.8-flash-medium", prices: prices),
+                       "google/gemini-3.8-flash")
+        XCTAssertEqual(ModelPricing.catalogID(for: "claude-opus-5-5-medium", prices: prices),
+                       "anthropic/claude-opus-5-5")
+        XCTAssertNil(ModelPricing.catalogID(for: "gemini-4-carbon-ultra", prices: prices))
+        XCTAssertNil(ModelPricing.catalogID(for: "gpt-6-sol-medium", prices: prices))
+
+        let estimate = ModelPricing.estimate(models: [
+            "gemini-4-carbon-medium": UsageEntry(input: 1_000_000, output: 100_000, cache: 500_000),
+            "gemini-3.8-flash-medium": UsageEntry(input: 1_000_000, output: 100_000, cache: 500_000),
+            "claude-opus-5-5-medium": UsageEntry(input: 1_000_000, output: 100_000, cache: 500_000),
+        ], prices: prices)
+        XCTAssertEqual(estimate.amountUsd, 9.3, accuracy: 0.0000001)
+        XCTAssertEqual(estimate.pricedTokens, 4_800_000)
+        XCTAssertTrue(estimate.unpricedModels.isEmpty)
+    }
+
     func testModelsDevPricesKimiStandardAndHighspeed() throws {
         let data = Data("""
             {"moonshotai":{"models":{
@@ -50,6 +86,8 @@ final class ModelPricingTests: XCTestCase {
         XCTAssertEqual(prices["moonshotai/kimi-k3.1-pro-highspeed"]?.cacheRead ?? 0, 0.0000002,
                        accuracy: 0.000000000001)
         XCTAssertEqual(ModelPricing.catalogID(for: "k3.1-pro", prices: prices),
+                       "moonshotai/kimi-k3.1-pro")
+        XCTAssertEqual(ModelPricing.catalogID(for: "k3d1-agent", prices: prices),
                        "moonshotai/kimi-k3.1-pro")
         XCTAssertEqual(ModelPricing.catalogID(for: "k3.1-pro-highspeed", prices: prices),
                        "moonshotai/kimi-k3.1-pro-highspeed")

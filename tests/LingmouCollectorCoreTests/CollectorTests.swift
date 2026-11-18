@@ -86,12 +86,12 @@ final class CollectorTests: XCTestCase {
             JSONSerialization.jsonObject(with: collector.jsonData()) as? [String: Any])
         XCTAssertNotNil(object["updated_at"])
         let tools = try XCTUnwrap(object["tools"] as? [[String: Any]])
-        XCTAssertEqual(tools.count, 9)
+        XCTAssertEqual(tools.count, 10)
         XCTAssertNotNil(tools[0]["busy_count"])
         XCTAssertEqual(
             tools.compactMap { $0["key"] as? String },
             ["codex-ide", "codex-cli", "kimi", "kimi-work", "claude", "claude-desktop",
-             "hermes", "zcode", "dsh"])
+             "hermes", "zcode", "dsh", "antigravity"])
     }
 
     func testDshNavigationCapabilityIsDesktopFirst() {

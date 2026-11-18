@@ -52,7 +52,7 @@ enum NotificationRouter {
     }
 
     static func supportsApplicationNavigation(forToolKey key: String) -> Bool {
-        ["codex-ide", "codex-cli", "kimi", "kimi-work", "claude", "claude-desktop", "hermes", "zcode", "dsh"].contains(key)
+        ["codex-ide", "codex-cli", "kimi", "kimi-work", "claude", "claude-desktop", "hermes", "zcode", "dsh", "antigravity"].contains(key)
     }
 
     static func destinationLabel(forToolKey key: String, sessionId: String? = nil) -> String {
@@ -75,6 +75,7 @@ enum NotificationRouter {
             return sessionId == nil ? "打开 Kimi 网页或宿主" : "打开对应 Kimi 会话或宿主"
         case "codex-cli", "claude": return "打开宿主终端或编辑器"
         case "claude-desktop": return "打开 Claude 应用"
+        case "antigravity": return "打开 Antigravity 应用（会话需在应用内选择）"
         case "dsh":
             return dshApplicationURL() == nil ? "打开 DSH 页面" : "打开 DSH 应用（会话需在应用内选择）"
         default: return "暂不支持自动打开"
@@ -119,6 +120,9 @@ enum NotificationRouter {
                 if openHost(of: "hermes", reportMissing: false) { return }
                 openApplication(bundleID: "com.nousresearch.hermes", path: hermesDesktopAppPath())
             case "dsh": openDSH()
+            case "antigravity":
+                if activateRunningApp(bundleID: "com.google.antigravity", named: ["Antigravity"]) { return }
+                openApplication(bundleID: "com.google.antigravity", path: "/Applications/Antigravity.app")
             default:
                 explain("这个工具暂不支持自动打开", detail: "请回到原工具查看对应任务。")
             }

@@ -179,8 +179,8 @@ enum UsageSync {
 
     /// 模型名归一：去空白、取路径最后一段（kimi-code/k3 → k3）、统一小写，
     /// 让不同工具记录的同名模型（如 GLM-5.3 / glm-5.3）合并为一个键；空名归入未知桶。
-    /// 同一模型的不同叫法再归一到规范名：Kimi K3 在 Kimi Code 里记作 k3、
-    /// Hermes 里记作 kimi-k3、Kimi Work 里记作 k3-agent，实质是同一个模型。
+    /// 同一模型的不同叫法再归一到规范名：Kimi Code、Hermes 与 Kimi Work 的
+    /// K3／K3.1 Pro／K2.8 Preview 内部 ID 归到对应公开模型名，Highspeed 保持独立。
     static func normalizedModelKey(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
@@ -192,6 +192,13 @@ enum UsageSync {
     private static let modelAliases: [String: String] = [
         "k3": "kimi-k3",
         "k3-agent": "kimi-k3",
+        "k3-agent-ultra": "kimi-k3",
+        "k3-agent-swarm": "kimi-k3",
+        "k3d1-agent": "k3.1-pro",
+        "k2d8-preview": "k2.8-preview",
+        "k2d6-agent": "k2.8-preview",
+        "k28-preview": "k2.8-preview",
+        "k28-agent-preview": "k2.8-preview",
     ]
 }
 

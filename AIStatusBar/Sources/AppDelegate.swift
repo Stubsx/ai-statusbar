@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         FloatingBallAppearance.migrateRemovedAppearance()
+        SkillInstaller.installBundledSkill()
         // 通知 delegate 在启动时设置，托管横幅点击回调（跳转对应工具）
         UNUserNotificationCenter.current().delegate = self
         // 历史版本只在开关从关→开时请求一次系统授权，且忽略结果；若当时授权

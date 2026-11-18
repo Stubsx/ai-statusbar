@@ -146,6 +146,23 @@ struct UsageParsers {
         )
     }
 
+    static func antigravity(_ line: String, _ state: UsageParseState) -> ParsedUsage? {
+        guard line.contains("PLANNER_RESPONSE"), let object = JSONValue.object(from: line),
+            JSONValue.string(object["type"]) == "PLANNER_RESPONSE",
+            JSONValue.string(object["status"]) == "DONE",
+            let timestamp = DateSupport.timestamp(object["created_at"]),
+            object["input_tokens"] != nil || object["output_tokens"] != nil
+                || object["cache_read_tokens"] != nil
+        else { return nil }
+        return ParsedUsage(
+            timestamp: timestamp,
+            input: max(0, JSONValue.int(object["input_tokens"]) ?? 0),
+            output: max(0, JSONValue.int(object["output_tokens"]) ?? 0),
+            cache: max(0, JSONValue.int(object["cache_read_tokens"]) ?? 0),
+            model: JSONValue.string(object["model"]) ?? "",
+            requestID: JSONValue.int(object["step_index"]).map(String.init))
+    }
+
     static func zcode(_ line: String, _ state: UsageParseState) -> ParsedUsage? {
         guard line.contains("\"usage\""), let object = JSONValue.object(from: line),
             let timestamp = DateSupport.timestamp(object["completedAt"]),
@@ -214,6 +231,7 @@ struct UsageCollector {
                         atDepth: 2, under: environment.path(".claude", "projects"),
                         where: { $0.hasSuffix(".jsonl") }), "claude", UsageParsers.claude
                 ),
+                (antigravityUsageFiles(), "antigravity", UsageParsers.antigravity),
             ]
             if !zcodeFromDatabase {
                 sources.append(
@@ -237,7 +255,7 @@ struct UsageCollector {
                 database: database, retentionDays: settings.usageRequestRetentionDays,
                 now: environment.now)
             let rows = try localDaily(database: database)
-            var speed = try UsageSpeedStore.load(database: database)
+            var speed = remappingKimiWorkSessions(try UsageSpeedStore.load(database: database))
             if !dshSpeedSessions.isEmpty {
                 speed = UsageSpeedData(
                     recent: speed.recent, models: speed.models,
@@ -358,6 +376,20 @@ struct UsageCollector {
         return UsageRange(tools: tools, total: total, models: models)
     }
 
+    func antigravityUsageFiles() -> [String] {
+        var seen = Set<String>()
+        return ["antigravity", "antigravity-cli", "antigravity-ide"].flatMap { name in
+            let brain = environment.path(".gemini", name, "brain")
+            return files.children(of: brain).compactMap { directory -> String? in
+                let id = URL(fileURLWithPath: directory).lastPathComponent
+                let path = (directory as NSString).appendingPathComponent(
+                    ".system_generated/logs/transcript_full.jsonl")
+                guard files.manager.fileExists(atPath: path), seen.insert(id).inserted else { return nil }
+                return path
+            }
+        }
+    }
+
     private func kimiWorkUsageFiles() -> [String] {
         let root = environment.path(
             "Library", "Application Support", "kimi-desktop", "daimon-share", "daimon",
@@ -374,6 +406,55 @@ struct UsageCollector {
                 .lastPathComponent
             return session.hasPrefix("conv-")
         }
+    }
+
+    private func remappingKimiWorkSessions(_ speed: UsageSpeedData) -> UsageSpeedData {
+        guard let sessions = speed.sessions,
+            sessions.contains(where: { $0.tool == "kimi-work" })
+        else { return speed }
+        let aliases = kimiWorkConversationAliases()
+        guard !aliases.isEmpty else { return speed }
+        let mapped = sessions.map { session -> SessionUsageSpeed in
+            guard session.tool == "kimi-work",
+                let conversationKey = aliases[session.sessionId]
+            else { return session }
+            let latest = UsageRequest(
+                id: session.latest.id, tool: session.latest.tool, model: session.latest.model,
+                sessionId: conversationKey, startedAt: session.latest.startedAt,
+                firstTokenAt: session.latest.firstTokenAt, finishedAt: session.latest.finishedAt,
+                outputTokens: session.latest.outputTokens, metricKind: session.latest.metricKind)
+            return SessionUsageSpeed(
+                tool: session.tool, sessionId: conversationKey, tps: session.tps,
+                metricKind: session.metricKind, speedSamples: session.speedSamples,
+                firstTokenSeconds: session.firstTokenSeconds,
+                firstTokenSamples: session.firstTokenSamples, requestCount: session.requestCount,
+                latest: latest)
+        }
+        return UsageSpeedData(recent: speed.recent, models: speed.models, sessions: mapped)
+    }
+
+    private func kimiWorkConversationAliases() -> [String: String] {
+        // 状态行使用 conversation_key，请求日志使用 conv-…；只映射汇总，不改原始明细。
+        let path = environment.path(
+            "Library", "Application Support", "kimi-desktop", "daimon-share", "daimon",
+            "agents", "main", "sessions", "hosted-logical", "conversations.sqlite")
+        guard let database = try? SQLiteDatabase(path: path, readOnly: true),
+            let columns = try? database.columns(in: "conversations"),
+            columns.contains("conversation_key"), columns.contains("kernel_session_dir"),
+            let rows = try? database.query(
+                "SELECT conversation_key, kernel_session_dir FROM conversations")
+        else { return [:] }
+        var aliases: [String: String] = [:]
+        for row in rows {
+            guard let conversationKey = row["conversation_key"]?.string,
+                let directory = row["kernel_session_dir"]?.string
+            else { continue }
+            let sessionId = URL(fileURLWithPath: directory).lastPathComponent
+            if sessionId.hasPrefix("conv-"), aliases[sessionId] == nil {
+                aliases[sessionId] = conversationKey
+            }
+        }
+        return aliases
     }
 
     private func openDatabase() throws -> SQLiteDatabase {
@@ -451,6 +532,10 @@ struct UsageCollector {
             let parts = name.split(separator: "-")
             guard parts.count >= 5 else { return nil }
             return parts.suffix(5).joined(separator: "-")
+        case "antigravity":
+            return URL(fileURLWithPath: path)
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
         default:
             return nil
         }

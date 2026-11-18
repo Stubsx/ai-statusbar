@@ -72,6 +72,9 @@ public final class LingmouCollector {
         let hermes = measured("hermes") { local.hermes() }
         let zcode = measured("zcode") { local.zcode() }
         let dsh = measured("dsh") { local.dsh() }
+        let antigravity = measured("antigravity") { AntigravityCollector(
+            environment: environment, settings: settings, files: files, processes: processes
+        ).collect() }
         let quota = metrics?.quotas ?? [:]
         var tools = [
             makeTool(
@@ -95,6 +98,8 @@ public final class LingmouCollector {
             makeTool(
                 key: "zcode", letter: "Z", name: "ZCode", raw: zcode, quota: quota["zcode"] ?? nil),
             makeTool(key: "dsh", letter: "D", name: "DSH", raw: dsh, quota: nil),
+            makeTool(key: "antigravity", letter: "G", name: "Antigravity", raw: antigravity,
+                     quota: quota["antigravity"] ?? nil),
         ]
         tools += AdapterContract.collect(adapters, excluding: Set(tools.map(\.key)),
                                          environment: environment, settings: settings)
@@ -148,7 +153,7 @@ public final class LingmouCollector {
             output.append("---")
         }
         output.append(
-            "C=Codex App  X=Codex CLI  K=Kimi Code  W=Kimi Work  L=Claude  A=Claude Desktop  H=Hermes  Z=ZCode  D=DSH | size=10 color=gray"
+            "C=Codex App  X=Codex CLI  K=Kimi Code  W=Kimi Work  L=Claude  A=Claude Desktop  H=Hermes  Z=ZCode  D=DSH  G=Antigravity | size=10 color=gray"
         )
         output.append("🟢工作中  🟡空闲  ⚪️未运行 | size=10 color=gray")
         output.append("刷新 | refresh=true")

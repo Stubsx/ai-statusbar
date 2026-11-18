@@ -38,6 +38,7 @@ cp Info.plist "$APP/Contents/"
 [ -f ../icons/AppIcon.icns ] && cp ../icons/AppIcon.icns "$APP/Contents/Resources/"
 [ -d Resources/Pet ] && cp -R Resources/Pet "$APP/Contents/Resources/"
 [ -d Resources/PetGallery ] && cp -R Resources/PetGallery "$APP/Contents/Resources/"
+[ -d Resources/Skills ] && cp -R Resources/Skills "$APP/Contents/Resources/"
 if [ -d ../docs ]; then
   mkdir -p "$APP/Contents/Resources/Guides"
   for guide in TOOLS ADAPTERS PETS LOCAL_EVENTS; do

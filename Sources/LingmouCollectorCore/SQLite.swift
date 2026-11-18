@@ -44,11 +44,20 @@ enum SQLiteBind {
 
 enum SQLiteError: Error, CustomStringConvertible {
     case message(String)
+    /// 带 SQLite 主错误码，供调用方区分「写入过程中的瞬时不一致」与真正的不兼容。
+    case sqlite(code: Int32, message: String)
 
     var description: String {
         switch self {
         case .message(let message): return message
+        case .sqlite(_, let message): return message
         }
+    }
+
+    /// 主错误码（去掉扩展位）；非 SQLite 错误返回 nil。
+    var primaryCode: Int32? {
+        if case .sqlite(let code, _) = self { return code & 0xff }
+        return nil
     }
 }
 
@@ -61,12 +70,16 @@ final class SQLiteDatabase {
             readOnly
             ? SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
             : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        let target = readOnly ? "file:\(path)?mode=ro" : path
-        guard sqlite3_open_v2(target, &handle, flags, nil) == SQLITE_OK else {
+        // URI 形式必须对路径做百分号编码，否则含 `?`、`#`、`%` 的路径会被截断或误解析。
+        let target = readOnly ? Self.readOnlyURI(path) : path
+        let status = sqlite3_open_v2(target, &handle, flags, nil)
+        guard status == SQLITE_OK else {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "无法打开 SQLite 数据库"
+            let code = handle.map { sqlite3_extended_errcode($0) } ?? status
             if let handle { sqlite3_close(handle) }
-            throw SQLiteError.message(message)
+            throw SQLiteError.sqlite(code: code, message: message)
         }
+        sqlite3_extended_result_codes(handle, 1)
         // 宿主（如 Codex）以 WAL 模式持续写入；短暂等待锁释放，
         // 避免一次瞬时 SQLITE_BUSY 就让整个读取降级。
         sqlite3_busy_timeout(handle, 250)
@@ -140,8 +153,30 @@ final class SQLiteDatabase {
         }
     }
 
+    /// 在一个读事务内执行 body：结构校验与数据查询看到同一个 WAL 快照，
+    /// 避免两条语句之间宿主提交或 checkpoint 导致前后不一致。
+    func readTransaction<T>(_ body: (SQLiteDatabase) throws -> T) throws -> T {
+        try execute("BEGIN")
+        do {
+            let value = try body(self)
+            try execute("COMMIT")
+            return value
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    static func readOnlyURI(_ path: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "?#%")
+        let encoded = path.addingPercentEncoding(withAllowedCharacters: allowed) ?? path
+        return "file:\(encoded)?mode=ro"
+    }
+
     private func currentError() -> SQLiteError {
         guard let handle else { return .message("数据库已关闭") }
-        return .message(String(cString: sqlite3_errmsg(handle)))
+        return .sqlite(code: sqlite3_extended_errcode(handle),
+                       message: String(cString: sqlite3_errmsg(handle)))
     }
 }

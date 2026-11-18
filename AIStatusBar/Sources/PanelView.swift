@@ -749,7 +749,7 @@ struct PanelView: View {
     }
 
     private func usageName(_ key: String) -> String {
-        ["codex": "Codex", "kimi": "Kimi Code", "kimi-work": "Kimi Work", "claude": "Claude Code", "claude-desktop": "Claude Desktop", "zcode": "ZCode", "hermes": "Hermes", "dsh": "DSH"][key] ?? key
+        ["codex": "Codex", "kimi": "Kimi Code", "kimi-work": "Kimi Work", "claude": "Claude Code", "claude-desktop": "Claude Desktop", "zcode": "ZCode", "hermes": "Hermes", "dsh": "DSH", "antigravity": "Antigravity"][key] ?? key
     }
 
     private func fmt(_ n: Int) -> String {

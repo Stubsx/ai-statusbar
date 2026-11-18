@@ -19,8 +19,8 @@ struct ExchangeRateCache: Codable {
     let sourceDate: String?
 }
 
-/// Public catalogs provide USD estimates. Only exact catalog IDs are used; a
-/// subscription or a different provider may charge a different actual amount.
+/// Public catalogs provide USD estimates. Catalog IDs are matched exactly after
+/// explicit runtime aliases; subscriptions may charge a different actual amount.
 enum ModelPricing {
     static let catalogURL = URL(string: "https://openrouter.ai/api/v1/models")!
     static let modelsDevCatalogURL = URL(string: "https://models.dev/api.json")!
@@ -221,6 +221,20 @@ enum ModelPricing {
     static func catalogID(for model: String, prices: [String: ModelUnitPrice]) -> String? {
         let key = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty, key != "未知模型" else { return nil }
+        let antigravityModels = [
+            "gemini-4-carbon": "google/gemini-4-carbon",
+            "gemini-4-argon": "google/gemini-4-argon",
+            "gemini-4-hydrogen": "google/gemini-4-hydrogen",
+            "gemini-3.8-flash": "google/gemini-3.8-flash",
+            "claude-opus-5-5": "anthropic/claude-opus-5-5",
+        ]
+        for (base, id) in antigravityModels {
+            if key == base || ["low", "medium", "high", "xhigh"].contains(where: {
+                key == "\(base)-\($0)"
+            }), prices[id] != nil {
+                return id
+            }
+        }
         let preferred: String?
         if key.hasPrefix("gpt-") {
             preferred = "openai/\(key)"
@@ -230,6 +244,8 @@ enum ModelPricing {
             preferred = "deepseek/\(key)"
         } else if key == "k3" || key == "kimi-k3" {
             preferred = "moonshotai/kimi-k3"
+        } else if key == "k3d1-agent" {
+            preferred = "moonshotai/kimi-k3.1-pro"
         } else if key == "k3.1-pro" || key == "k3.1-pro-highspeed" {
             preferred = "moonshotai/kimi-\(key)"
         } else {
