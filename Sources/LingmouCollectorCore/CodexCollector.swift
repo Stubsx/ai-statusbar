@@ -23,11 +23,10 @@ struct CodexCollector {
     }
 
     func collect() -> CodexResult {
-        // 只统计用户真正打开的交互式 CLI；App/编辑器托管的无头服务进程
-        //（ChatGPT/Codex App、VS Code/Cursor 扩展拉起的 codex app-server / mcp-server）不算。
+        // 统计用户主动运行的 CLI（包括 codex exec）；App/编辑器托管的无头服务进程不算。
         let cliCount = processes.count(
             named: "codex",
-            excluding: ["ChatGPT.app/", "Codex.app/", "app-server", "mcp-server"])
+            excluding: ["app-server", "mcp-server", "exec-server"])
         let appCount = processes.count(named: "ChatGPT") + processes.count(named: "Codex")
         var result = CodexResult()
         result.cli.processOn = cliCount > 0
@@ -86,10 +85,11 @@ struct CodexCollector {
             let signal = sessionSignal(segments: sorted, sessionID: id, title: title,
                                        processAlive: info.kind == "cli" ? cliCount > 0 : appCount > 0,
                                        cache: cache)
-            // 子代理线程的结束/中断只是父会话的内部步骤，不作为独立会话展示；
-            // 仍在运行的子代理保留，反映真实进行中的工作。
+            // 子代理线程的结束/中断只是父会话的内部步骤，不作为独立会话展示，也不触发结束通知；
+            // 仍在运行的子代理保留展示，但标记 subagent=true 以便跟踪器跳过无活动推断通知。
+            let isSubagent = subagentName != nil
             let activity: TaskActivity? = signal.activity.flatMap {
-                guard subagentName != nil,
+                guard isSubagent,
                     $0.phase == "ended" || $0.phase == "interrupted"
                 else { return $0 }
                 return nil
@@ -99,14 +99,16 @@ struct CodexCollector {
                 if let activity { result.cli.activities.append(activity) }
                 if signal.unreadable { result.cli.sourceError = "部分会话日志不可读取" }
                 if signal.busy {
-                    result.cli.busy.append(BusyItem(id: id, title: title))
+                    result.cli.busy.append(BusyItem(
+                        id: id, title: title, subagent: isSubagent ? true : nil))
                 }
             } else {
                 update(&result.ide, latest: latest, modified: newest.modified)
                 if let activity { result.ide.activities.append(activity) }
                 if signal.unreadable { result.ide.sourceError = "部分会话日志不可读取" }
                 if signal.busy {
-                    result.ide.busy.append(BusyItem(id: id, title: title))
+                    result.ide.busy.append(BusyItem(
+                        id: id, title: title, subagent: isSubagent ? true : nil))
                 }
             }
         }

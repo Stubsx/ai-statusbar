@@ -166,4 +166,39 @@ do {
     }
 }
 
-print("PASS: \(passed) checks for complete/truncated snapshots, grace resets, invalid IDs, offline recovery and JSON decoding")
+// Subagent items are visible while running but must never emit inactivity notifications when done.
+do {
+    let subagent = BusyItem(id: "sub-1", title: "子代理·Ptolemy", subagent: true)
+    var tracker = BusySessionTracker()
+    check(tracker.observe([tool([item("main"), subagent])]).isEmpty, "Initial running state must not emit")
+    // Subagent disappears while main session keeps running.
+    for _ in 0..<4 {
+        check(tracker.observe([tool([item("main")])]).isEmpty, "Finished subagent must never emit inactivity")
+    }
+    // Main session disappears while a subagent is still running: main still emits normally.
+    _ = tracker.observe([tool([item("main"), subagent])])
+    check(tracker.observe([tool([subagent])]).isEmpty, "Main round 1 must wait")
+    check(tracker.observe([tool([subagent])]).isEmpty, "Main round 2 must wait")
+    check(ids(tracker.observe([tool([subagent])])) == ["main"], "Main session must still emit alongside subagent")
+    // Subagent finishes alone.
+    for _ in 0..<4 {
+        check(tracker.observe([tool()]).isEmpty, "Standalone finished subagent must never emit")
+    }
+    // Decoded JSON with subagent:true behaves identically.
+    let raw = Data("""
+    {"key":"codex-ide","letter":"C","name":"Codex App","state":"busy","busy_count":1,
+     "busy_items":[{"id":"sub-json","title":"子代理·Herschel","subagent":true}],
+     "active_items":[{"id":"sub-json","title":"子代理·Herschel","subagent":true}],
+     "detail":"1 个任务"}
+    """.utf8)
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    let decoded = try decoder.decode(ToolStatus.self, from: raw)
+    check(decoded.activeItems?.first?.subagent == true, "Subagent flag must decode from JSON")
+    _ = tracker.observe([decoded])
+    for _ in 0..<4 {
+        check(tracker.observe([tool(key: "codex-ide")]).isEmpty, "Decoded subagent must never emit on finish")
+    }
+}
+
+print("PASS: \(passed) checks for complete/truncated snapshots, grace resets, invalid IDs, offline recovery, subagents and JSON decoding")

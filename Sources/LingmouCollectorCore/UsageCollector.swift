@@ -137,12 +137,14 @@ struct UsageParsers {
             let message = object["message"] as? JSONObject,
             let usage = message["usage"] as? JSONObject
         else { return nil }
+        let model = JSONValue.string(message["model"]) ?? ""
+        guard model != "<synthetic>" else { return nil }
         return ParsedUsage(
             timestamp: timestamp,
             input: JSONValue.int(usage["input_tokens"]) ?? 0,
             output: JSONValue.int(usage["output_tokens"]) ?? 0,
             cache: JSONValue.int(usage["cache_read_input_tokens"]) ?? 0,
-            model: JSONValue.string(message["model"]) ?? ""
+            model: model
         )
     }
 
@@ -347,6 +349,7 @@ struct UsageCollector {
             weekly: rollingRange(days: 7, from: daily, now: now),
             monthly: rollingRange(days: 30, from: daily, now: now),
             dailyModels: daily.byModel,
+            dailyToolModels: daily.byToolModel,
             speed: speed
         )
     }
@@ -467,6 +470,9 @@ struct UsageCollector {
         // 让最近 70 天（maximumAge 窗口内）的日志重扫一遍自然带上模型；更早的数据
         // 本就超出热力图与滚动窗口的展示范围
         let dailyColumns = try database.columns(in: "daily")
+        if dailyColumns.contains("model") {
+            try database.execute("DELETE FROM daily WHERE model='<synthetic>'")
+        }
         if !dailyColumns.isEmpty, !dailyColumns.contains("model") {
             try database.execute("DROP TABLE daily")
             try database.execute("DELETE FROM offsets")

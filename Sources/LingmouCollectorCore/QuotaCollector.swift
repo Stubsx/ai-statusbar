@@ -683,21 +683,67 @@ struct QuotaCollector {
         var windows: [QuotaWindow] = []
         for limit in dataObject["limits"] as? [JSONObject] ?? []
         where JSONValue.string(limit["type"]) == "TOKENS_LIMIT" {
-            let hours = JSONValue.int(limit["number"]) ?? 0
-            windows.append(
-                QuotaWindow(
-                    kind: "5h",
-                    label: "\(hours)小时",
-                    usedPercent: (JSONValue.double(limit["percentage"]) ?? 0).roundedTenth,
-                    resetsAt: (JSONValue.int(limit["nextResetTime"]) ?? 0) / 1_000,
-                    windowMinutes: hours > 0 ? hours * 60 : nil
-                ))
+            windows.append(zcodeQuotaWindow(limit))
         }
         guard !windows.isEmpty else { return nil }
         return ToolQuota(
             plan: JSONValue.string(dataObject["level"]), windows: windows,
             updatedAt: Int(environment.now)
         )
+    }
+
+    /// BigModel / Z.AI 配额接口的 unit 字段标识窗口单位：3 = 小时（默认），6 = 周，5 = 月，1 = 天。
+    private func zcodeQuotaWindow(_ limit: JSONObject) -> QuotaWindow {
+        let unit = JSONValue.int(limit["unit"]) ?? 3
+        let count = JSONValue.int(limit["number"]) ?? 0
+        let percent = (JSONValue.double(limit["percentage"]) ?? 0).roundedTenth
+        let resetsAt = (JSONValue.int(limit["nextResetTime"]) ?? 0) / 1_000
+        switch unit {
+        case 6:
+            let minutes = count > 0 ? count * 10_080 : 0
+            return QuotaWindow(
+                kind: "week",
+                label: count <= 1 ? "本周" : "\(count)周",
+                usedPercent: percent,
+                resetsAt: resetsAt,
+                windowMinutes: minutes > 0 ? minutes : nil
+            )
+        case 5:
+            return QuotaWindow(
+                kind: "month",
+                label: count <= 1 ? "本月" : "\(count)个月",
+                usedPercent: percent,
+                resetsAt: resetsAt,
+                windowMinutes: nil
+            )
+        case 1:
+            let minutes = count > 0 ? count * 1_440 : 0
+            if count == 7 {
+                return QuotaWindow(
+                    kind: "week",
+                    label: "本周",
+                    usedPercent: percent,
+                    resetsAt: resetsAt,
+                    windowMinutes: 10_080
+                )
+            }
+            return QuotaWindow(
+                kind: "custom",
+                label: count > 0 ? "\(count)天" : "周期",
+                usedPercent: percent,
+                resetsAt: resetsAt,
+                windowMinutes: minutes > 0 ? minutes : nil
+            )
+        default:
+            let minutes = count > 0 ? count * 60 : 0
+            return QuotaWindow(
+                kind: count == 5 ? "5h" : "custom",
+                label: "\(count)小时",
+                usedPercent: percent,
+                resetsAt: resetsAt,
+                windowMinutes: minutes > 0 ? minutes : nil
+            )
+        }
     }
 
     /// 找 ZCode 带额度的 API 凭证。新版 ZCode 把提供商存在 config.json 的 provider
@@ -793,7 +839,7 @@ struct QuotaCollector {
         if let requestOverride { return requestOverride(request) }
         let semaphore = DispatchSemaphore(value: 0)
         let result = LockedBox<JSONObject?>(nil)
-        let loopback = url.scheme == "https" && url.host == "127.0.0.1"
+        let loopback = (url.scheme == "https" || url.scheme == "http") && url.host == "127.0.0.1"
         let session: URLSession
         if loopback {
             let configuration = URLSessionConfiguration.ephemeral

@@ -15,19 +15,25 @@ final class AntigravityTests: XCTestCase {
         return directory
     }
 
-    private func processes(app: Bool = true, cli: Bool = false) -> ProcessSupport {
+    private func processes(app: Bool = true, ide: Bool = false, cli: Bool = false) -> ProcessSupport {
         ProcessSupport { _, arguments, _ in
             if arguments.contains("comm=") {
-                return app ? "/Applications/Antigravity.app/Contents/MacOS/Antigravity\n" : ""
+                var lines: [String] = []
+                if app { lines.append("/Applications/Antigravity.app/Contents/MacOS/Antigravity") }
+                if ide { lines.append("/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE") }
+                return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
             }
             return cli ? "/usr/local/bin/agy\n" : ""
         }
     }
 
-    private func collector(home: URL, app: Bool = true, cli: Bool = false) -> AntigravityCollector {
+    private func collector(
+        home: URL, app: Bool = true, ide: Bool = false, cli: Bool = false
+    ) -> AntigravityCollector {
         AntigravityCollector(
             environment: CollectorEnvironment(homeDirectory: home.path, now: now),
-            settings: CollectorSettings(), files: FileSupport(), processes: processes(app: app, cli: cli))
+            settings: CollectorSettings(), files: FileSupport(),
+            processes: processes(app: app, ide: ide, cli: cli))
     }
 
     private func transcript(home: URL, root: String = "antigravity", id: String? = nil) -> URL {
@@ -165,6 +171,53 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(state.latest?.title, "主任务")
     }
 
+    func testChildConversationCompletionDoesNotEmitEndedActivity() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let child = "abcdefab-1234-1234-1234-123456789abc"
+        let database = try createSummaries(home: home)
+        try addSummary(database, id: id, title: "主任务", status: "CASCADE_RUN_STATUS_IDLE")
+        try addSummary(database, id: child, title: "子代理", status: "CASCADE_RUN_STATUS_IDLE",
+                       parentID: id, depth: 1)
+        try write(
+            """
+            {"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2033-05-18T03:33:10Z","tool_calls":[]}
+            """ + "\n", to: transcript(home: home, id: id))
+        try write(
+            """
+            {"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2033-05-18T03:33:20Z","tool_calls":[]}
+            """ + "\n", to: transcript(home: home, id: child))
+        let state = collector(home: home).collect()
+        XCTAssertTrue(state.busy.isEmpty)
+        XCTAssertEqual(state.activities.count, 1)
+        XCTAssertEqual(state.activities.first?.sessionId, id)
+        XCTAssertEqual(state.activities.first?.updatedAt, now - 10)
+    }
+
+    func testOrphanSubagentMarksBusyAndSuppressesEndedActivity() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let child = "abcdefab-1234-1234-1234-123456789abc"
+        let database = try createSummaries(home: home)
+        try addSummary(database, id: child, title: "孤立子代理", status: "CASCADE_RUN_STATUS_RUNNING",
+                       parentID: "", depth: 1)
+        try write(
+            """
+            {"type":"GENERIC","status":"RUNNING","created_at":"2033-05-18T03:33:20Z"}
+            """ + "\n", to: transcript(home: home, id: child))
+        var state = collector(home: home).collect()
+        XCTAssertEqual(state.busy, [BusyItem(id: child, title: "孤立子代理", subagent: true)])
+
+        try database.execute("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE'")
+        try write(
+            """
+            {"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2033-05-18T03:33:20Z","tool_calls":[]}
+            """ + "\n", to: transcript(home: home, id: child))
+        state = collector(home: home).collect()
+        XCTAssertTrue(state.busy.isEmpty)
+        XCTAssertTrue(state.activities.isEmpty)
+    }
+
     func testNotFullyIdleIsBusyOnlyWhileProcessRuns() throws {
         let home = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -209,11 +262,18 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(usage?.tools["antigravity"], UsageEntry(input: 120, output: 30, cache: 80))
     }
 
-    private func quotaProcesses(multiple: Bool = false) -> ProcessSupport {
+    private func quotaProcesses(multiple: Bool = false, environmentToken: Bool = false) -> ProcessSupport {
         let executable = "/Applications/Antigravity.app/Contents/Resources/bin/language_server"
-        let serverArguments = " --standalone --csrf_token fixture-secret --app_data_dir antigravity"
+        let serverArguments = environmentToken
+            ? " --standalone --app_data_dir antigravity"
+            : " --standalone --csrf_token fixture-secret --app_data_dir antigravity"
         let process = ProcessSupport { executablePath, arguments, _ in
             if executablePath == "/bin/ps" {
+                if arguments.contains("eww") {
+                    return environmentToken
+                        ? "\(executable)\(serverArguments) ANTIGRAVITY_SERVER_CSRF_TOKEN=fixture-secret\n"
+                        : ""
+                }
                 return "42 \(executable)\(serverArguments)\n" + (multiple ? "43 \(executable)\(serverArguments)\n" : "")
             }
             return "language_ 42 user 3u IPv4 TCP 127.0.0.1:51550 (LISTEN)\n"
@@ -309,6 +369,71 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(quota.windows.map(\.label), ["Gemini Models · 本周", "Gemini Models · 5小时"])
         XCTAssertEqual(quota.windows.map(\.usedPercent), [60, 25])
         XCTAssertEqual(quota.windows.map(\.windowMinutes), [10_080, 300])
+    }
+
+    func testAntigravityQuotaReadsCsrfTokenFromServerEnvironment() throws {
+        var requested: [URLRequest] = []
+        let collector = AntigravityQuotaCollector(
+            environment: CollectorEnvironment(homeDirectory: NSHomeDirectory(), now: now),
+            processes: quotaProcesses(environmentToken: true),
+            request: { request in
+                requested.append(request)
+                if request.url?.path.contains("RetrieveUserQuotaSummary") == true {
+                    return ["groups": [
+                        ["displayName": "Gemini Models", "buckets": [
+                            ["window": "weekly", "resetTime": "2033-05-25T03:33:20Z",
+                             "remainingFraction": 0.856],
+                        ]],
+                    ]]
+                }
+                return self.legacyQuotaStatus()
+            })
+        let quota = try XCTUnwrap(collector.collect())
+        XCTAssertEqual(quota.windows.map(\.usedPercent), [14.4])
+        XCTAssertFalse(requested.isEmpty)
+        for request in requested {
+            XCTAssertEqual(request.url?.host, "127.0.0.1")
+            XCTAssertEqual(request.url?.port, 51_550)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-codeium-csrf-token"), "fixture-secret")
+        }
+    }
+
+    func testAntigravityQuotaFallsBackToHttpLoopbackAndNormalizesFullPastReset() throws {
+        var schemes: [String] = []
+        let collector = AntigravityQuotaCollector(
+            environment: CollectorEnvironment(homeDirectory: NSHomeDirectory(), now: now),
+            processes: quotaProcesses(environmentToken: true),
+            request: { request in
+                let scheme = request.url?.scheme ?? ""
+                schemes.append(scheme)
+                guard scheme == "http" else { return nil }
+                if request.url?.path.contains("RetrieveUserQuotaSummary") == true {
+                    return ["response": ["groups": [
+                        ["displayName": "Gemini Models", "buckets": [
+                            ["window": "weekly", "resetTime": "2033-05-25T03:33:20Z",
+                             "remainingFraction": 0.921],
+                            ["window": "5h", "resetTime": "2033-05-18T01:00:00Z",
+                             "remainingFraction": 1.0],
+                        ]],
+                        ["displayName": "Claude and GPT models", "buckets": [
+                            ["window": "weekly", "resetTime": "2033-05-22T03:33:20Z",
+                             "remainingFraction": 0.926],
+                            ["window": "5h", "remainingFraction": 1.0],
+                        ]],
+                    ]]]
+                }
+                return self.legacyQuotaStatus()
+            })
+        let quota = try XCTUnwrap(collector.collect())
+        XCTAssertEqual(schemes, ["https", "http", "http"])
+        XCTAssertEqual(quota.windows.map(\.label), [
+            "Gemini Models · 本周", "Gemini Models · 5小时",
+            "Claude and GPT models · 本周", "Claude and GPT models · 5小时",
+        ])
+        XCTAssertEqual(quota.windows.map(\.usedPercent), [7.9, 0, 7.4, 0])
+        XCTAssertEqual(quota.windows[0].resetsAt, Int(DateSupport.timestamp("2033-05-25T03:33:20Z")!))
+        XCTAssertEqual(quota.windows[1].resetsAt, 0, "满额但 resetTime 已过期的 5 小时窗应归一化为 0")
+        XCTAssertEqual(quota.windows[3].resetsAt, 0)
     }
 
     func testAntigravityQuotaRejectsUnverifiedAndMultipleServers() {
@@ -455,5 +580,38 @@ final class AntigravityTests: XCTestCase {
         let rows = try reader.readTransaction { try $0.query("SELECT v FROM t") }
         XCTAssertEqual(rows.first?["v"]?.int, 7)
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("灵眸 ").path))
+    }
+
+    func testClosedWALSummaryDatabaseDoesNotPoisonRunningApp() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        do {
+            let appDB = try createSummaries(home: home, root: "antigravity")
+            try addSummary(appDB, id: id, title: "主任务", status: "CASCADE_RUN_STATUS_RUNNING")
+        }
+        let cliPath = summariesPath(home: home, root: "antigravity-cli")
+        do {
+            let cliDB = try createSummaries(home: home, root: "antigravity-cli")
+            _ = try cliDB.query("PRAGMA journal_mode=WAL")
+            _ = try cliDB.query("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
+        // 模拟 agy CLI 干净退出后 SQLite 删除 -wal/-shm，只留 WAL 头部的主库文件。
+        for suffix in ["-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: cliPath.path + suffix)
+        }
+
+        let started = Date()
+        let state = collector(home: home, app: true, cli: false).collect()
+        XCTAssertNil(state.sourceError, "未运行子目录的已关闭 WAL 库不应导致整体报读取异常")
+        XCTAssertEqual(state.busy, [BusyItem(id: id, title: "主任务")])
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.3, "已关闭 WAL 库不应触发 0.6s 重试等待")
+    }
+
+    func testAntigravityIDEProcessMarksToolOnline() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let state = collector(home: home, app: false, ide: true, cli: false).collect()
+        XCTAssertTrue(state.processOn)
+        XCTAssertEqual(state.detail, "App 在线")
     }
 }

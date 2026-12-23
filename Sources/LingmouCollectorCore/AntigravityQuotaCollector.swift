@@ -10,17 +10,19 @@ struct AntigravityQuotaCollector {
     func collect() -> ToolQuota? {
         guard let connection = connection() else { return nil }
         if let summary = call(
-            method: "RetrieveUserQuotaSummary", port: connection.port, token: connection.token),
+            method: "RetrieveUserQuotaSummary", scheme: connection.scheme,
+            port: connection.port, token: connection.token),
            let quota = quota(fromSummary: summary), !quota.windows.isEmpty {
             return quota
         }
         guard let status = call(
-            method: "GetUserStatus", port: connection.port, token: connection.token)
+            method: "GetUserStatus", scheme: connection.scheme,
+            port: connection.port, token: connection.token)
         else { return nil }
         return quota(fromUserStatus: status)
     }
 
-    private func connection() -> (port: Int, token: String)? {
+    private func connection() -> (scheme: String, port: Int, token: String)? {
         let candidates = processes.argumentLines().filter {
             $0.args.contains("/Antigravity.app/") && $0.args.contains("/language_server ")
                 && $0.args.contains("--app_data_dir antigravity")
@@ -31,7 +33,7 @@ struct AntigravityQuotaCollector {
                 && URL(fileURLWithPath: identity.path).lastPathComponent == "language_server"
         }
         guard verified.count == 1, let candidate = verified.first,
-              let token = option("csrf_token", in: candidate.args), !token.isEmpty
+              let token = csrfToken(for: candidate), !token.isEmpty
         else { return nil }
         let output = processes.output(
             executable: "/usr/sbin/lsof",
@@ -43,17 +45,19 @@ struct AntigravityQuotaCollector {
                 return Int(output[range])
             }).filter { (1...65_535).contains($0) }.sorted()
         for port in ports {
-            if call(method: "GetUserStatus", port: port, token: token) != nil {
-                return (port, token)
+            for scheme in ["https", "http"] {
+                if call(method: "GetUserStatus", scheme: scheme, port: port, token: token) != nil {
+                    return (scheme, port, token)
+                }
             }
         }
         return nil
     }
 
     private func call(
-        method: String, port: Int, token: String
+        method: String, scheme: String, port: Int, token: String
     ) -> JSONObject? {
-        guard let url = URL(string: "https://127.0.0.1:\(port)\(service)\(method)") else { return nil }
+        guard let url = URL(string: "\(scheme)://127.0.0.1:\(port)\(service)\(method)") else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 3)
         request.httpMethod = "POST"
         request.httpShouldHandleCookies = false
@@ -84,11 +88,17 @@ struct AntigravityQuotaCollector {
                 let minutes = cadence == "weekly" ? 10_080 : (cadence == "5h" ? 300 : 0)
                 guard minutes > 0 else { continue }
                 let label = minutes == 300 ? "5小时" : "本周"
-                let reset = timestamp(bucket["resetTime"] ?? remaining["resetTime"])
+                let usedPercent = ((1 - fraction) * 100).roundedTenth
+                var reset = timestamp(bucket["resetTime"] ?? remaining["resetTime"])
+                // 额度已完全回满（0%）但服务端仍保留上一轮已过去的 resetTime 时，
+                // 归零为“重置时间未知”，避免展示层把当前可用窗口当成过期快照过滤掉。
+                if usedPercent == 0, reset > 0, reset <= environment.now {
+                    reset = 0
+                }
                 windows.append(QuotaWindow(
                     kind: minutes == 300 ? "5h" : "week",
                     label: "\(family) · \(label)",
-                    usedPercent: ((1 - fraction) * 100).roundedTenth,
+                    usedPercent: usedPercent,
                     resetsAt: Int(reset), windowMinutes: minutes))
             }
         }
@@ -151,6 +161,22 @@ struct AntigravityQuotaCollector {
 
     private func timestamp(_ value: Any?) -> TimeInterval {
         DateSupport.timestamp(value) ?? JSONValue.double(value) ?? 0
+    }
+
+    private func csrfToken(for candidate: (pid: Int32, args: String)) -> String? {
+        if let token = option("csrf_token", in: candidate.args), !token.isEmpty {
+            return token
+        }
+        let output = processes.output(
+            executable: "/bin/ps",
+            arguments: ["eww", "-p", String(candidate.pid), "-o", "command="])
+        let pattern = "(?:^|\\s)ANTIGRAVITY_SERVER_CSRF_TOKEN=([^\\s]+)"
+        guard let expression = try? NSRegularExpression(pattern: pattern),
+              let match = expression.firstMatch(
+                in: output, range: NSRange(output.startIndex..., in: output)),
+              let range = Range(match.range(at: 1), in: output)
+        else { return nil }
+        return String(output[range])
     }
 
     private func option(_ name: String, in arguments: String) -> String? {

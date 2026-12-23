@@ -83,6 +83,23 @@ do {
 }
 
 do {
+    let journal = EventJournal(directory: directory.appendingPathComponent("subagent"))
+    let subagentItem = BusyItem(id: "sub-1", title: "子代理·Ptolemy", subagent: true)
+    var running = ToolStatus(key: "codex-ide", letter: "C", name: "Codex App", state: "busy",
+                             busyCount: 1, busyItems: [subagentItem], detail: "1 个任务",
+                             latestTitle: nil, latestAge: nil, quota: nil, activeItems: [subagentItem])
+    running.activities = [TaskActivity(id: "sub-1:working:\(now)", sessionId: "sub-1",
+                                       title: "子代理·Ptolemy", phase: "working", updatedAt: now)]
+    check(journal.observe([running], now: now).isEmpty, "Running subagent must not alert")
+    let idle = tool(key: "codex-ide")
+    for round in 1...5 {
+        check(journal.observe([idle], now: now + Double(round * 10)).isEmpty,
+              "Finished subagent must never emit inactivity notifications")
+    }
+    check(journal.records.isEmpty, "Finished subagent must not create history records")
+}
+
+do {
     let journal = EventJournal(directory: directory.appendingPathComponent("initial"))
     check(journal.observe([tool([activity("ended", at: now - 500)])], now: now).isEmpty, "Historic event must not alert")
     check(journal.records.filter(\.needsAttention).isEmpty, "Historic end must not flood pending list")

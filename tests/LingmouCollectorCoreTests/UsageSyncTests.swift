@@ -244,6 +244,8 @@ final class UsageSyncTests: XCTestCase {
         XCTAssertEqual(usage.heatmax ?? 0, 100)
         XCTAssertEqual(usage.dailyModels?[today]?["未知模型"]?.input, 11)
         XCTAssertEqual(usage.dailyModels?[yesterday]?["未知模型"]?.input, 100)
+        XCTAssertEqual(usage.dailyToolModels?[today]?["kimi"]?["未知模型"]?.input, 11)
+        XCTAssertEqual(usage.dailyToolModels?[yesterday]?["zcode"]?["未知模型"]?.input, 100)
     }
 
     func testUsageDataBuildsWeeklyAndMonthlyRanges() {

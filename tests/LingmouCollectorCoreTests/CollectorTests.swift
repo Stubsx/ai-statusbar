@@ -149,6 +149,10 @@ final class CollectorTests: XCTestCase {
         XCTAssertEqual(claude.output, 9)
         XCTAssertEqual(claude.cache, 10)
         XCTAssertEqual(claude.model, "glm-5.2")
+        XCTAssertNil(UsageParsers.claude(
+            """
+            {"timestamp":"2026-08-13T01:02:03Z","message":{"model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0}}}
+            """, UsageParseState()))
 
         let zcode = try XCTUnwrap(
             UsageParsers.zcode(
@@ -172,6 +176,26 @@ final class CollectorTests: XCTestCase {
                 {"timestamp":"2026-08-13T01:02:05Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":1,"cached_input_tokens":0}}}}
                 """, switchState))
         XCTAssertEqual(switched.model, "gpt-5.1")
+    }
+
+    func testSyntheticClaudeRowsAreRemovedFromStoredUsage() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let now: TimeInterval = 2_000_000_000
+        let path = home.appendingPathComponent(".ai-statusbar/usage.sqlite")
+        try FileManager.default.createDirectory(
+            at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let database = try SQLiteDatabase(path: path.path)
+        try database.execute(
+            "CREATE TABLE daily(date TEXT, tool TEXT, model TEXT, input INT, output INT, cache INT)")
+        try database.execute(
+            "INSERT INTO daily VALUES(?, 'claude', '<synthetic>', 0, 0, 0)",
+            binds: [.text(DateSupport.localDay(now))])
+        let usage = UsageCollector(
+            environment: CollectorEnvironment(homeDirectory: home.path, now: now),
+            files: FileSupport()).collect()
+        XCTAssertNil(usage?.models?["<synthetic>"])
+        XCTAssertEqual(try database.query("SELECT * FROM daily WHERE model='<synthetic>'").count, 0)
     }
 
     func testExactDepthDoesNotIncludeNestedSubagentLogs() throws {
@@ -567,7 +591,60 @@ final class CollectorTests: XCTestCase {
         XCTAssertEqual(result.ide.activities.first?.title, "看看这张图")
     }
 
-    func testCodexCliCountIgnoresIdeManagedServerProcesses() throws {
+    /// 运行中的委派子代理保留在 busy 列表中展示，但标记 subagent=true，
+    /// 避免离开忙碌列表后被无活动兜底逻辑误发结束通知；普通会话保持 subagent=nil。
+    func testCodexRunningSubagentMarksBusyItemAsSubagent() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let now: TimeInterval = 2_000_000_000
+        let parent = "11111111-1111-1111-1111-111111111111"
+        let child = "22222222-2222-2222-2222-222222222222"
+        let databasePath = home.appendingPathComponent(".codex/state_5.sqlite")
+        try FileManager.default.createDirectory(
+            at: databasePath.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let database = try SQLiteDatabase(path: databasePath.path)
+        try database.execute(
+            """
+            CREATE TABLE threads (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, updated_at REAL NOT NULL,
+                source TEXT NOT NULL, name TEXT, agent_nickname TEXT, archived INTEGER NOT NULL DEFAULT 0
+            )
+            """)
+        try database.execute(
+            """
+            INSERT INTO threads (id, title, updated_at, source, name, agent_nickname) VALUES
+            ('\(parent)', '主任务', 2000000000, 'vscode', '主任务', NULL),
+            ('\(child)', '', 2000000000, '{"subagent":{"thread_spawn":{"parent_thread_id":"\(parent)"}}}', NULL, 'Ptolemy')
+            """)
+        for id in [parent, child] {
+            let session = home.appendingPathComponent(
+                ".codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-\(id).jsonl")
+            try write(
+                """
+                {"type":"session_meta","payload":{"id":"\(id)","source":"vscode"}}
+                {"type":"event_msg","payload":{"type":"task_started"}}
+                """ + "\n", to: session)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: now)], ofItemAtPath: session.path)
+        }
+        let process = ProcessSupport { executable, arguments, _ in
+            executable == "/bin/ps" && arguments.contains("args=")
+                ? "/Applications/Codex.app/Contents/MacOS/Codex\n" : ""
+        }
+        let collector = CodexCollector(
+            environment: CollectorEnvironment(homeDirectory: home.path, now: now),
+            settings: CollectorSettings(),
+            files: FileSupport(),
+            processes: process
+        )
+        let result = collector.collect()
+        XCTAssertEqual(result.ide.busy, [
+            BusyItem(id: parent, title: "主任务"),
+            BusyItem(id: child, title: "子代理·Ptolemy", subagent: true),
+        ])
+    }
+
+    func testCodexCliCountIncludesManualAppBinaryAndIgnoresManagedServers() throws {
         let home = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: home) }
         let psOutput = """
@@ -575,7 +652,10 @@ final class CollectorTests: XCTestCase {
             /fake-home/.vscode/extensions/openai.chatgpt-1.0-darwin-arm64/bin/macos-aarch64/codex -c features.code_mode_host=true app-server
             /fake-home/.cursor/extensions/openai.chatgpt-1.0-darwin-arm64/bin/macos-aarch64/codex -c features.code_mode_host=true app-server
             /Applications/ChatGPT.app/Contents/Resources/codex -c features.code_mode_host=true app-server
+            /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex exec-server
             /usr/local/bin/codex mcp-server
+            /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex exec -m gpt-6.2-sol
+            /Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex exec
             """
         let process = ProcessSupport { executable, arguments, _ in
             executable == "/bin/ps" && arguments.contains("args=") ? psOutput : ""
@@ -586,7 +666,7 @@ final class CollectorTests: XCTestCase {
             files: FileSupport(),
             processes: process
         )
-        XCTAssertEqual(collector.collect().cli.detail, "1 个进程")
+        XCTAssertEqual(collector.collect().cli.detail, "3 个进程")
     }
 
     /// guardian 评审是 Codex 自动审批的内部子步骤：线程库读取失败、
@@ -868,6 +948,59 @@ final class CollectorTests: XCTestCase {
         XCTAssertEqual(quota["zcode"]??.windows.first?.resetsAt, 42)
         XCTAssertEqual(quota["zcode"]??.windows.first?.windowMinutes, 300)
         XCTAssertEqual(authHeaders, ["Bearer new-layout-key"])
+    }
+
+    func testZCodeQuotaParsesWeeklyAndFiveHourUnits() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write(
+            """
+            {"provider":{
+              "builtin:bigmodel-coding-plan":{"name":"BigModel - Coding Plan","enabled":true,
+                "options":{"apiKey":"unit-test-key","baseURL":"https://open.bigmodel.cn/api/anthropic"}}
+            }}
+            """,
+            to: home.appendingPathComponent(".zcode/v2/config.json"))
+        let collector = QuotaCollector(
+            environment: CollectorEnvironment(homeDirectory: home.path, now: 2_000_000_000),
+            settings: CollectorSettings(onlineQuota: true),
+            files: FileSupport(),
+            requestOverride: { request in
+                guard request.url?.host == "open.bigmodel.cn" else { return nil }
+                return [
+                    "code": 200,
+                    "data": [
+                        "level": "lite",
+                        "limits": [
+                            [
+                                "type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 0,
+                            ],
+                            [
+                                "type": "TOKENS_LIMIT", "unit": 6, "number": 1, "percentage": 8,
+                                "nextResetTime": 2_000_432_000_000,
+                            ],
+                            [
+                                "type": "TIME_LIMIT", "unit": 5, "number": 1, "percentage": 13,
+                                "nextResetTime": 2_000_600_000_000,
+                            ],
+                        ],
+                    ],
+                ]
+            }
+        )
+        let zcode = try XCTUnwrap(collector.collect()["zcode"] ?? nil)
+        XCTAssertEqual(zcode.plan, "lite")
+        XCTAssertEqual(zcode.windows.count, 2)
+        XCTAssertEqual(zcode.windows[0].kind, "5h")
+        XCTAssertEqual(zcode.windows[0].label, "5小时")
+        XCTAssertEqual(zcode.windows[0].windowMinutes, 300)
+        XCTAssertEqual(zcode.windows[0].usedPercent, 0)
+        XCTAssertEqual(zcode.windows[0].resetsAt, 0)
+        XCTAssertEqual(zcode.windows[1].kind, "week")
+        XCTAssertEqual(zcode.windows[1].label, "本周")
+        XCTAssertEqual(zcode.windows[1].windowMinutes, 10_080)
+        XCTAssertEqual(zcode.windows[1].usedPercent, 8)
+        XCTAssertEqual(zcode.windows[1].resetsAt, 2_000_432_000)
     }
 
     func testKimiCodeAndKimiWorkQuotasStaySeparate() throws {

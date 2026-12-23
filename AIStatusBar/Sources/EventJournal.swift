@@ -113,7 +113,7 @@ final class EventJournal {
         }
         for group in inferred {
             guard let tool = tools.first(where: { $0.key == group.toolKey }) else { continue }
-            for item in group.items {
+            for item in group.items where item.subagent != true {
                 // Explicit outcome and waiting signals always take precedence over disappearance.
                 guard !(tool.activities ?? []).contains(where: {
                     $0.sessionId == item.id && $0.phase != "working"

@@ -701,6 +701,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         )
         petHosting.wantsLayer = true
         petHosting.layer?.backgroundColor = NSColor.clear.cgColor
+        petHosting.primaryClickHandler = { [weak self] in
+            self?.togglePetDetails()
+        }
         petHosting.contextMenuBuilder = { [weak self] in
             self?.buildPetContextMenu() ?? NSMenu()
         }
@@ -804,6 +807,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         )
         ballHosting.wantsLayer = true
         ballHosting.layer?.backgroundColor = NSColor.clear.cgColor
+        ballHosting.primaryClickHandler = { [weak self] in
+            self?.toggleCardPanel()
+        }
         ballHosting.contextMenuBuilder = { [weak self] in
             self?.buildBallContextMenu() ?? NSMenu()
         }

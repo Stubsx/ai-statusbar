@@ -48,7 +48,6 @@ struct FloatingBallView: View {
                                   appearance: FloatingBallAppearance(rawValue: appearance) ?? .blue,
                                   lowEnergyMode: lowEnergyMode, tracksPointer: true)
             .contentShape(Rectangle())
-            .onTapGesture(perform: onToggle)
             .onHover { inside in
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     hovered = inside

@@ -898,11 +898,14 @@ struct LocalCollectors {
                     (try? database.query(
                         """
                         SELECT session_id, MAX(completed_at) / 1000.0 AS finished FROM turn_usage
-                        WHERE completed_at > ? GROUP BY session_id
+                        WHERE completed_at > ?
+                          AND session_id NOT LIKE 'sess\\_subagent\\_%' ESCAPE '\\'
+                        GROUP BY session_id
                         """,
                         binds: [.real(horizon * 1_000)])) ?? []
                 for row in turnRows {
                     if let id = row["session_id"]?.string,
+                        !id.hasPrefix("sess_subagent_"),
                         let finished = row["finished"]?.double
                     {
                         turnFinished[id] = finished

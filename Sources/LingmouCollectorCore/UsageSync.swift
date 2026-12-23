@@ -172,6 +172,11 @@ enum UsageSync {
                 modelEntry.output += row.output
                 modelEntry.cache += row.cache
                 out.byModel[row.date, default: [:]][key] = modelEntry
+                var toolModelEntry = out.byToolModel[row.date]?[row.tool]?[key] ?? UsageEntry()
+                toolModelEntry.input += row.input
+                toolModelEntry.output += row.output
+                toolModelEntry.cache += row.cache
+                out.byToolModel[row.date, default: [:]][row.tool, default: [:]][key] = toolModelEntry
             }
         }
         return out
@@ -206,4 +211,5 @@ enum UsageSync {
 struct MergedDaily {
     var byTool: [String: [String: UsageEntry]] = [:]
     var byModel: [String: [String: UsageEntry]] = [:]
+    var byToolModel: [String: [String: [String: UsageEntry]]] = [:]
 }

@@ -43,31 +43,37 @@ final class ModelPricingTests: XCTestCase {
                 input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
             "google/gemini-4-hydrogen": ModelUnitPrice(
                 input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
+            "google/gemini-4-neon": ModelUnitPrice(
+                input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
             "google/gemini-3.8-flash": ModelUnitPrice(
                 input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
             "anthropic/claude-opus-5-5": ModelUnitPrice(
                 input: 0.000002, output: 0.00001, cacheRead: 0.0000002),
         ]
-        XCTAssertEqual(ModelPricing.catalogID(for: "gemini-4-carbon-medium", prices: prices),
-                       "google/gemini-4-carbon")
-        XCTAssertEqual(ModelPricing.catalogID(for: "gemini-4-argon-high", prices: prices),
-                       "google/gemini-4-argon")
-        XCTAssertEqual(ModelPricing.catalogID(for: "gemini-4-hydrogen-xhigh", prices: prices),
-                       "google/gemini-4-hydrogen")
-        XCTAssertEqual(ModelPricing.catalogID(for: "gemini-3.8-flash-medium", prices: prices),
-                       "google/gemini-3.8-flash")
-        XCTAssertEqual(ModelPricing.catalogID(for: "claude-opus-5-5-medium", prices: prices),
-                       "anthropic/claude-opus-5-5")
+        for (id, _) in prices {
+            let model = String(id.split(separator: "/").last!)
+            XCTAssertEqual(ModelPricing.catalogID(for: model, prices: prices), id)
+            for effort in ["low", "medium", "high", "xhigh"] {
+                XCTAssertEqual(ModelPricing.catalogID(for: "\(model)-\(effort)", prices: prices), id)
+                XCTAssertEqual(ModelPricing.catalogID(
+                    for: "\(model)-tiered-\(effort)", prices: prices), id)
+            }
+        }
         XCTAssertNil(ModelPricing.catalogID(for: "gemini-4-carbon-ultra", prices: prices))
+        XCTAssertNil(ModelPricing.catalogID(for: "gemini-4-neon-tiered", prices: prices))
+        XCTAssertNil(ModelPricing.catalogID(for: "gemini-pro-orchestrator", prices: prices))
         XCTAssertNil(ModelPricing.catalogID(for: "gpt-6-sol-medium", prices: prices))
 
         let estimate = ModelPricing.estimate(models: [
             "gemini-4-carbon-medium": UsageEntry(input: 1_000_000, output: 100_000, cache: 500_000),
+            "gemini-4-neon-medium": UsageEntry(input: 1_000_000, output: 100_000, cache: 500_000),
+            "gemini-4-hydrogen-tiered-high": UsageEntry(
+                input: 1_000_000, output: 100_000, cache: 500_000),
             "gemini-3.8-flash-medium": UsageEntry(input: 1_000_000, output: 100_000, cache: 500_000),
             "claude-opus-5-5-medium": UsageEntry(input: 1_000_000, output: 100_000, cache: 500_000),
         ], prices: prices)
-        XCTAssertEqual(estimate.amountUsd, 9.3, accuracy: 0.0000001)
-        XCTAssertEqual(estimate.pricedTokens, 4_800_000)
+        XCTAssertEqual(estimate.amountUsd, 15.5, accuracy: 0.0000001)
+        XCTAssertEqual(estimate.pricedTokens, 8_000_000)
         XCTAssertTrue(estimate.unpricedModels.isEmpty)
     }
 
@@ -279,12 +285,27 @@ final class ModelPricingTests: XCTestCase {
                     "k3.1-pro-highspeed": UsageEntry(input: 1_000_000),
                     "unknown": UsageEntry(input: 100),
                 ],
+            ],
+            dailyToolModels: [
+                "2026-10-26": ["kimi": ["k3.1-pro": UsageEntry(input: 1_000_000)]],
+                "2026-10-27": [
+                    "kimi": [
+                        "k3.1-pro-highspeed": UsageEntry(input: 1_000_000),
+                        "unknown": UsageEntry(input: 100),
+                    ],
+                    "codex": ["unknown": UsageEntry(input: 100)],
+                ],
             ])
         let periods = try XCTUnwrap(ModelPricing.periods(for: usage, prices: prices))
         XCTAssertEqual(periods.daily?.map(\.date), ["2026-10-26", "2026-10-27"])
         XCTAssertEqual(periods.daily?[0].estimate.amountUsd ?? 0, 2, accuracy: 0.0000001)
         XCTAssertEqual(periods.daily?[1].estimate.amountUsd ?? 0, 4, accuracy: 0.0000001)
         XCTAssertEqual(periods.daily?[1].estimate.unpricedModels, ["unknown"])
+        XCTAssertEqual(periods.todayByTool?["kimi"]?.amountUsd ?? 0, 4, accuracy: 0.0000001)
+        XCTAssertEqual(periods.weeklyByTool?["kimi"]?.amountUsd ?? 0, 6, accuracy: 0.0000001)
+        XCTAssertEqual(periods.monthlyByTool?["kimi"]?.amountUsd ?? 0, 6, accuracy: 0.0000001)
+        XCTAssertEqual(periods.todayByTool?["kimi"]?.unpricedModels, ["unknown"])
+        XCTAssertEqual(periods.todayByTool?["codex"]?.amountUsd, 0)
     }
 
     func testCostFieldsRoundTripThroughSharedSnakeCaseJSON() throws {

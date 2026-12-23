@@ -225,12 +225,13 @@ enum ModelPricing {
             "gemini-4-carbon": "google/gemini-4-carbon",
             "gemini-4-argon": "google/gemini-4-argon",
             "gemini-4-hydrogen": "google/gemini-4-hydrogen",
+            "gemini-4-neon": "google/gemini-4-neon",
             "gemini-3.8-flash": "google/gemini-3.8-flash",
             "claude-opus-5-5": "anthropic/claude-opus-5-5",
         ]
         for (base, id) in antigravityModels {
             if key == base || ["low", "medium", "high", "xhigh"].contains(where: {
-                key == "\(base)-\($0)"
+                key == "\(base)-\($0)" || key == "\(base)-tiered-\($0)"
             }), prices[id] != nil {
                 return id
             }
@@ -291,11 +292,27 @@ enum ModelPricing {
         let daily = usage.dailyModels?.map { date, models in
             CostDay(date: date, estimate: estimate(models: models, prices: prices))
         }.sorted { $0.date < $1.date }
+        func toolEstimates(days: Int) -> [String: CostEstimate]? {
+            guard let dailyToolModels = usage.dailyToolModels else { return nil }
+            let dates = Array(dailyToolModels.keys.sorted().suffix(days))
+            var merged: [String: [String: UsageEntry]] = [:]
+            for date in dates {
+                for (tool, models) in dailyToolModels[date] ?? [:] {
+                    for (model, entry) in models {
+                        merged[tool, default: [:]][model, default: UsageEntry()].add(entry)
+                    }
+                }
+            }
+            return merged.mapValues { estimate(models: $0, prices: prices) }
+        }
         return CostPeriods(
             today: estimate(models: today, prices: prices),
             weekly: usage.weekly?.models.map { estimate(models: $0, prices: prices) },
             monthly: usage.monthly?.models.map { estimate(models: $0, prices: prices) },
-            daily: daily)
+            daily: daily,
+            todayByTool: toolEstimates(days: 1),
+            weeklyByTool: toolEstimates(days: 7),
+            monthlyByTool: toolEstimates(days: 30))
     }
 
     static func costData(

@@ -245,6 +245,17 @@ struct PanelView: View {
 
     private var rangeDailyCosts: [CostDay]? { costPeriods?.daily }
 
+    private func rangeToolCost(_ key: String) -> Double? {
+        let estimate: CostEstimate?
+        switch usageRange {
+        case "7d": estimate = costPeriods?.weeklyByTool?[key]
+        case "30d": estimate = costPeriods?.monthlyByTool?[key]
+        default: estimate = costPeriods?.todayByTool?[key]
+        }
+        guard let estimate, estimate.pricedTokens > 0 else { return nil }
+        return estimate.amountUsd
+    }
+
     private func dollars(_ amount: Double) -> String {
         String(format: amount < 0.01 && amount > 0 ? "$%.4f" : "$%.2f", amount)
     }
@@ -326,8 +337,9 @@ struct PanelView: View {
             ForEach(sortedTools, id: \.key) { key, e in
                 usageRow(
                     usageBreakdown == "models" ? key : usageName(key), e,
-                    estimatedUSD: usageBreakdown == "models" ? rangeCost?.byModelUsd[key] : nil,
-                    showEstimate: usageBreakdown == "models" && store.settings.priceEstimatesEnabled)
+                    estimatedUSD: usageBreakdown == "models" ? rangeCost?.byModelUsd[key] : rangeToolCost(key),
+                    showEstimate: store.settings.priceEstimatesEnabled,
+                    inlineEstimate: usageBreakdown == "tools")
             }
             if usageBreakdown == "models" && (rangeModels ?? [:]).isEmpty {
                 Text("此时间范围暂无模型明细").font(.system(size: 11)).foregroundColor(.secondary)
@@ -351,7 +363,8 @@ struct PanelView: View {
                 tokens: entry.input + entry.output + entry.cache,
                 cost: showCost
                     ? (usageBreakdown == "models"
-                        ? rangeCost?.byModelUsd[key].map { estimatedCostText($0) } : nil)
+                        ? rangeCost?.byModelUsd[key].map { estimatedCostText($0) }
+                        : rangeToolCost(key).map { estimatedCostText($0) })
                     : nil)
         }
         let totalTokens = entries.total.input + entries.total.output + entries.total.cache
@@ -381,21 +394,35 @@ struct PanelView: View {
 
     private func usageRow(
         _ name: String, _ e: UsageEntry,
-        estimatedUSD: Double? = nil, showEstimate: Bool = false
+        estimatedUSD: Double? = nil, showEstimate: Bool = false,
+        inlineEstimate: Bool = false
     ) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             Text(name)
                 .font(.system(size: 11))
                 .foregroundColor(Color.primary.opacity(0.8))
-            Spacer()
-            VStack(alignment: .trailing, spacing: 1) {
-                Text("\(fmt(e.input)) / \(fmt(e.cache)) / \(fmt(e.output))")
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundColor(.secondary)
-                if showEstimate {
-                    Text(estimatedUSD.map { estimatedCostText($0) } ?? "—")
-                        .font(.system(size: 10).monospacedDigit())
+            Spacer(minLength: 0)
+            if inlineEstimate {
+                HStack(spacing: 6) {
+                    Text("\(fmt(e.input)) / \(fmt(e.cache)) / \(fmt(e.output))")
+                        .font(.system(size: 11).monospacedDigit())
                         .foregroundColor(.secondary)
+                    if showEstimate {
+                        Text(estimatedUSD.map { estimatedCostText($0) } ?? "—")
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                }
+            } else {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("\(fmt(e.input)) / \(fmt(e.cache)) / \(fmt(e.output))")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundColor(.secondary)
+                    if showEstimate {
+                        Text(estimatedUSD.map { estimatedCostText($0) } ?? "—")
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
         }

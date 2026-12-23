@@ -3,10 +3,12 @@ import Foundation
 public struct BusyItem: Codable, Hashable, Sendable {
     public let id: String
     public let title: String
+    public let subagent: Bool?
 
-    public init(id: String, title: String) {
+    public init(id: String, title: String, subagent: Bool? = nil) {
         self.id = id
         self.title = title
+        self.subagent = subagent
     }
 }
 
@@ -172,6 +174,8 @@ public struct UsageData: Codable, Hashable, Sendable {
     public let monthly: UsageRange?
     /// 每日分模型用量，供逐日费用图表；旧版 JSON 无此字段时为 nil
     public let dailyModels: [String: [String: UsageEntry]]?
+    /// 每日工具+模型交叉用量，供分工具费用估算；旧版 JSON 无此字段时为 nil
+    public let dailyToolModels: [String: [String: [String: UsageEntry]]]?
     /// 本机请求级速度；不参与多设备同步，旧版 JSON 无此字段时为 nil
     public let speed: UsageSpeedData?
 
@@ -185,6 +189,7 @@ public struct UsageData: Codable, Hashable, Sendable {
         weekly: UsageRange? = nil,
         monthly: UsageRange? = nil,
         dailyModels: [String: [String: UsageEntry]]? = nil,
+        dailyToolModels: [String: [String: [String: UsageEntry]]]? = nil,
         speed: UsageSpeedData? = nil
     ) {
         self.date = date
@@ -196,6 +201,7 @@ public struct UsageData: Codable, Hashable, Sendable {
         self.weekly = weekly
         self.monthly = monthly
         self.dailyModels = dailyModels
+        self.dailyToolModels = dailyToolModels
         self.speed = speed
     }
 }
@@ -219,15 +225,22 @@ public struct CostPeriods: Codable, Hashable, Sendable {
     public let weekly: CostEstimate?
     public let monthly: CostEstimate?
     public let daily: [CostDay]?
+    public let todayByTool: [String: CostEstimate]?
+    public let weeklyByTool: [String: CostEstimate]?
+    public let monthlyByTool: [String: CostEstimate]?
 
     public init(
         today: CostEstimate, weekly: CostEstimate? = nil, monthly: CostEstimate? = nil,
-        daily: [CostDay]? = nil
+        daily: [CostDay]? = nil, todayByTool: [String: CostEstimate]? = nil,
+        weeklyByTool: [String: CostEstimate]? = nil, monthlyByTool: [String: CostEstimate]? = nil
     ) {
         self.today = today
         self.weekly = weekly
         self.monthly = monthly
         self.daily = daily
+        self.todayByTool = todayByTool
+        self.weeklyByTool = weeklyByTool
+        self.monthlyByTool = monthlyByTool
     }
 }
 

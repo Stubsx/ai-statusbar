@@ -131,10 +131,25 @@ final class TaskPanel: NSPanel {
         }
         return super.performKeyEquivalent(with: event)
     }
+
+    override func mouseDown(with event: NSEvent) {
+        if isMovableByWindowBackground, !event.modifierFlags.contains(.control) {
+            performDrag(with: event)
+            return
+        }
+        super.mouseDown(with: event)
+    }
 }
 
 final class DraggableHostingView<Content: View>: NSHostingView<Content> {
     override var mouseDownCanMoveWindow: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// 悬浮球 / 桌宠等整窗可点的无边框浮窗单击回调。
+    /// 在 AppKit 层用 3pt 阈值区分单击与拖动，拖过阈值后交给 WindowServer 原生
+    /// performDrag(with:)：避免 macOS 27+ 上 SwiftUI .onTapGesture 拦截 mouseDown
+    /// 导致 isMovableByWindowBackground 失效。
+    var primaryClickHandler: (() -> Void)?
 
     // 右键菜单构建回调：由 AppDelegate 注入，读运行时置顶状态构建菜单。
     var contextMenuBuilder: (() -> NSMenu)?
@@ -143,6 +158,48 @@ final class DraggableHostingView<Content: View>: NSHostingView<Content> {
     // 不受 SwiftUI .contextMenu 命中测试限制——空白处也能弹菜单。
     override func menu(for event: NSEvent) -> NSMenu? {
         contextMenuBuilder?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let click = primaryClickHandler,
+              let window,
+              !event.modifierFlags.contains(.control)
+        else {
+            super.mouseDown(with: event)
+            return
+        }
+        guard window.isMovableByWindowBackground else {
+            click()
+            return
+        }
+        let start = NSEvent.mouseLocation
+        var shouldDrag = false
+        var shouldClick = false
+        window.trackEvents(
+            matching: [.leftMouseDragged, .leftMouseUp],
+            timeout: .greatestFiniteMagnitude,
+            mode: .eventTracking
+        ) { next, stop in
+            guard let next else { stop.pointee = true; return }
+            switch next.type {
+            case .leftMouseDragged:
+                let current = NSEvent.mouseLocation
+                if hypot(current.x - start.x, current.y - start.y) >= 3 {
+                    shouldDrag = true
+                    stop.pointee = true
+                }
+            case .leftMouseUp:
+                shouldClick = true
+                stop.pointee = true
+            default:
+                break
+            }
+        }
+        if shouldDrag {
+            window.performDrag(with: event)
+        } else if shouldClick {
+            click()
+        }
     }
 }
 

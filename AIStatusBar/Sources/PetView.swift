@@ -104,7 +104,6 @@ struct PetView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture(perform: onOpenDetails)
             .onHover { inside in
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { hovered = inside }
             }
@@ -119,6 +118,7 @@ struct PetView: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(bubbleState.accessibilitySummary)，单击展开详情")
+            .accessibilityAction { onOpenDetails() }
     }
 
     private var bubbleState: StatusBubbleState {

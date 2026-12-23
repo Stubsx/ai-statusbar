@@ -36,25 +36,28 @@ struct AntigravityCollector {
         var title = "(未命名会话)"
         var modified: TimeInterval = 0
         var busy = false
+        var subagent = false
         var activity: TaskActivity?
     }
 
     func collect() -> RawToolState {
         let appOn = processes.isAppRunning(executableName: "Antigravity")
+        let ideOn = processes.isAppRunning(executableName: "Antigravity IDE")
         let cliOn = processes.count(named: "agy") > 0
+        let desktopOn = appOn || ideOn
         var result = RawToolState(
-            processOn: appOn || cliOn,
-            detail: appOn && cliOn ? "App / CLI 在线" : (appOn ? "App 在线" : (cliOn ? "CLI 在线" : "无进程")))
+            processOn: desktopOn || cliOn,
+            detail: desktopOn && cliOn ? "App / CLI 在线" : (desktopOn ? "App 在线" : (cliOn ? "CLI 在线" : "无进程")))
         let roots = [
             (name: "antigravity", running: appOn),
             (name: "antigravity-cli", running: cliOn),
-            (name: "antigravity-ide", running: processes.isAppRunning(executableName: "Antigravity IDE")),
+            (name: "antigravity-ide", running: ideOn),
         ]
         var seen = Set<String>()
         for root in roots {
             let directory = environment.path(".gemini", root.name)
             guard files.manager.fileExists(atPath: directory) else { continue }
-            let summaries = readSummaries(under: directory, result: &result)
+            let summaries = readSummaries(under: directory, running: root.running, result: &result)
             let ids = Set(summaries.values.keys).union(
                 files.children(of: (directory as NSString).appendingPathComponent("brain")).map {
                     URL(fileURLWithPath: $0).lastPathComponent
@@ -64,7 +67,11 @@ struct AntigravityCollector {
                 let summary = summaries.values[id]
                 let transcript = readTranscript(under: directory, id: id, result: &result)
                 let groupID = rootID(for: id, summaries: summaries.values)
+                let isSubagent = groupID != id || (summary?.nestingDepth ?? 0) > 0
                 var group = groups[groupID] ?? Group()
+                if groupID == id, isSubagent {
+                    group.subagent = true
+                }
                 if let summary {
                     if group.modified == 0 || summary.modified > group.modified {
                         group.modified = summary.modified
@@ -86,6 +93,8 @@ struct AntigravityCollector {
                 case .busy:
                     group.busy = true
                 case .ended(let timestamp):
+                    // 子代理结束只是父会话的内部步骤，不单独或替父会话触发结束事件。
+                    guard !isSubagent else { break }
                     let activity = TaskActivity(
                         id: "\(groupID):ended:\(timestamp)", sessionId: groupID,
                         title: group.title, phase: "ended", updatedAt: timestamp)
@@ -93,6 +102,7 @@ struct AntigravityCollector {
                         group.activity = activity
                     }
                 case .interrupted(let timestamp):
+                    guard !isSubagent else { break }
                     let activity = TaskActivity(
                         id: "\(groupID):interrupted:\(timestamp)", sessionId: groupID,
                         title: group.title, phase: "interrupted", updatedAt: timestamp)
@@ -107,7 +117,8 @@ struct AntigravityCollector {
                     updateLatest(&result, title: group.title, timestamp: group.modified, sessionId: id)
                 }
                 if group.busy {
-                    result.busy.append(BusyItem(id: id, title: group.title))
+                    result.busy.append(BusyItem(
+                        id: id, title: group.title, subagent: group.subagent ? true : nil))
                 } else if let activity = group.activity {
                     result.activities.append(TaskActivity(
                         id: activity.id, sessionId: activity.sessionId, title: group.title,
@@ -134,19 +145,21 @@ struct AntigravityCollector {
     enum SummaryReadFailure: Error, Equatable {
         /// 写入过程中的瞬时不一致，可重试或使用近期快照。
         case transient(String)
+        /// 已正常关闭的 WAL 库（无 -wal/-shm）：只读连接无法创建 -shm，不是写入异常。
+        case closedWAL
         /// 文件稳定但表结构或数据不符合契约。
         case incompatible
     }
 
     private func readSummaries(
-        under root: String, result: inout RawToolState
+        under root: String, running: Bool, result: inout RawToolState
     ) -> (values: [String: Summary], authoritative: Bool) {
         let path = (root as NSString).appendingPathComponent("conversation_summaries.db")
         let snapshotKey = (root as NSString).lastPathComponent
         var failure: SummaryReadFailure = .transient("missing")
         attempts: for attempt in 0...Self.summaryRetryDelays.count {
             if attempt > 0 { Thread.sleep(forTimeInterval: Self.summaryRetryDelays[attempt - 1]) }
-            switch readSummaryRows(path: path) {
+            switch readSummaryRows(path: path, running: running) {
             case .success(let rows?):
                 let values = Self.summaries(from: rows)
                 saveSummarySnapshot(values, key: snapshotKey)
@@ -157,8 +170,12 @@ struct AntigravityCollector {
                 failure = .transient("missing")
             case .failure(let error):
                 failure = error
-                if error == .incompatible { break attempts }
+                if error == .incompatible || (error == .closedWAL && !running) { break attempts }
             }
+        }
+        if failure == .closedWAL {
+            if let cached = loadSummarySnapshot(key: snapshotKey) { return (cached, true) }
+            return ([:], false)
         }
         if case .transient = failure, let cached = loadSummarySnapshot(key: snapshotKey) {
             return (cached, true)
@@ -170,7 +187,9 @@ struct AntigravityCollector {
     }
 
     /// nil 表示摘要库不存在。
-    private func readSummaryRows(path: String) -> Result<[[String: SQLiteValue]]?, SummaryReadFailure> {
+    private func readSummaryRows(
+        path: String, running: Bool
+    ) -> Result<[[String: SQLiteValue]]?, SummaryReadFailure> {
         guard files.manager.fileExists(atPath: path) else { return .success(nil) }
         do {
             let database = try SQLiteDatabase(path: path, readOnly: true)
@@ -186,10 +205,28 @@ struct AntigravityCollector {
             }
             return .success(rows)
         } catch let error as SQLiteError {
+            if error.primaryCode == SQLITE_CANTOPEN,
+               isClosedWALDatabase(path),
+               !running || !isRecentlyChanged(path) {
+                return .failure(.closedWAL)
+            }
             return .failure(Self.classify(error, recentlyChanged: isRecentlyChanged(path)))
         } catch {
             return .failure(.transient(String(describing: error)))
         }
+    }
+
+    /// 检查是否为已干净关闭的 WAL 数据库：无 -wal/-shm 文件且头部的读写版本字节均为 2（WAL）。
+    /// macOS 系统 SQLite 在 mode=ro 下无法为此类库创建 -shm，会直接报 SQLITE_CANTOPEN。
+    private func isClosedWALDatabase(_ path: String) -> Bool {
+        guard !files.manager.fileExists(atPath: path + "-wal"),
+              !files.manager.fileExists(atPath: path + "-shm"),
+              let handle = FileHandle(forReadingAtPath: path)
+        else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 20), header.count >= 20 else { return false }
+        let magic = Data("SQLite format 3\0".utf8)
+        return header.prefix(16) == magic && header[18] == 2 && header[19] == 2
     }
 
     static func classify(_ error: SQLiteError, recentlyChanged: Bool) -> SummaryReadFailure {

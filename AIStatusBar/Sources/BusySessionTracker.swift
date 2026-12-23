@@ -47,8 +47,14 @@ struct BusySessionTracker {
             }
             var observation = observations[tool.key] ?? Observation()
             for (id, item) in current {
-                observation.known[id] = item
-                observation.missingRounds.removeValue(forKey: id)
+                // 子代理离开忙碌列表只是父会话的内部步骤，不纳入无活动推断通知。
+                if item.subagent == true {
+                    observation.known.removeValue(forKey: id)
+                    observation.missingRounds.removeValue(forKey: id)
+                } else {
+                    observation.known[id] = item
+                    observation.missingRounds.removeValue(forKey: id)
+                }
             }
 
             // 采集器最多返回 5 条预览。数量不匹配、重复或空 ID 都说明
