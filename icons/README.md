@@ -4,9 +4,11 @@
 
 ## 1. App 图标（静态资产）
 
-当前图标为「晴蓝」圆球：透明背景、天蓝水洗色层与白色胶囊眼睛。
-`scripts/render-app-icon.swift` 复用 `BallInkDrawing.swift` 的静帧算法，以
-1024px 原生分辨率导出，眼睛采用悬浮球正视状态的比例；不包含运行环或计数。
+当前图标为蓝色渐变玻璃球，保留灵眸的白色胶囊眼睛。冰蓝圆角底板与球体共用左上方光源，
+底板外侧透明。将底板一并导出，避免新版 macOS 为透明圆球自动添加灰色底板。
+`scripts/render-app-icon.swift` 在 1024px 原生分辨率绘制蓝色玻璃材质、弧形反光、
+下缘折射和眼睛。与桌面悬浮球共用 `BallInkDrawing.render` 的圆形轮廓和抗锯齿，
+两者的配色和光照相互独立。
 
 | 路径 | 角色 |
 | --- | --- |
@@ -22,7 +24,7 @@
 bash scripts/generate-app-icon.sh
 # 2. 检查 output/app-icon/preview.png 的浅色/深色与小尺寸预览
 # 3. 重新构建验证（构建本身只复制已生成的静态图标）
-./AIStatusBar/build.sh && open "AIStatusBar/灵眸.app"
+./scripts/install-local.sh
 ```
 
 注意：`icon_64x64@2x.png` 与 `icon_128x128.png`、`icon_512x512@2x.png` 与

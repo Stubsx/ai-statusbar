@@ -292,9 +292,8 @@ enum ModelPricing {
         let daily = usage.dailyModels?.map { date, models in
             CostDay(date: date, estimate: estimate(models: models, prices: prices))
         }.sorted { $0.date < $1.date }
-        func toolEstimates(days: Int) -> [String: CostEstimate]? {
+        func toolEstimates(dates: [String]) -> [String: CostEstimate]? {
             guard let dailyToolModels = usage.dailyToolModels else { return nil }
-            let dates = Array(dailyToolModels.keys.sorted().suffix(days))
             var merged: [String: [String: UsageEntry]] = [:]
             for date in dates {
                 for (tool, models) in dailyToolModels[date] ?? [:] {
@@ -305,14 +304,19 @@ enum ModelPricing {
             }
             return merged.mapValues { estimate(models: $0, prices: prices) }
         }
+        let dates = usage.dailyToolModels?.keys.sorted() ?? []
+        // 以采集时的本地日期为准，排除上一年和同步文件中的未来记录。
+        let todayKey = usage.heatmap?.last(where: { !$0.future })?.date
         return CostPeriods(
             today: estimate(models: today, prices: prices),
             weekly: usage.weekly?.models.map { estimate(models: $0, prices: prices) },
             monthly: usage.monthly?.models.map { estimate(models: $0, prices: prices) },
+            yearly: usage.yearly?.models.map { estimate(models: $0, prices: prices) },
             daily: daily,
-            todayByTool: toolEstimates(days: 1),
-            weeklyByTool: toolEstimates(days: 7),
-            monthlyByTool: toolEstimates(days: 30))
+            todayByTool: toolEstimates(dates: Array(dates.suffix(1))),
+            weeklyByTool: toolEstimates(dates: Array(dates.suffix(7))),
+            monthlyByTool: toolEstimates(dates: Array(dates.suffix(30))),
+            yearlyByTool: todayKey.flatMap { toolEstimates(dates: DateSupport.yearToDate(dates, through: $0)) })
     }
 
     static func costData(

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 用量页图表视图:占比堆叠条 + 图例 + 每日柱状图。
+/// 用量页图表视图:占比堆叠条 + 图例 + 每日或每月柱状图。
 /// 部署目标 macOS 12,不能用 SwiftUI Charts,与活跃热力图一样用纯形状绘制。
 struct UsageChartCard: View {
     struct Row: Identifiable {
@@ -16,11 +16,51 @@ struct UsageChartCard: View {
     let rows: [Row]
     /// 今日模式的三段构成;为 nil 表示当前是范围模式
     let composition: UsageEntry?
-    /// 范围模式的每日用量(已按日期升序、去掉未来日)
-    let days: [HeatDay]
-    /// 每日费用；旧数据或关闭估价时为 nil，只展示 Token 模式
-    let costDays: [CostDay]?
-    let todayKey: String
+    struct Bar {
+        let date: String
+        var total: Int
+        var amountUsd: Double?
+    }
+
+    /// 热力图仅覆盖最近约 70 天。今年按完整每日记录汇总，保留无用量的月份。
+    static func bars(for usage: UsageData, range: String, costs: [CostDay]?) -> [Bar] {
+        guard range != "today" else { return [] }
+        let days = (usage.heatmap ?? []).filter { !$0.future }.sorted { $0.date < $1.date }
+        if range != "year" {
+            let amounts = Dictionary((costs ?? []).map { ($0.date, $0.estimate.amountUsd) },
+                                     uniquingKeysWith: { _, last in last })
+            return days.suffix(range == "7d" ? 7 : 30).map {
+                Bar(date: $0.date, total: $0.total, amountUsd: amounts[$0.date])
+            }
+        }
+
+        guard let today = days.last?.date,
+              let month = Int(today.dropFirst(5).prefix(2)), (1...12).contains(month) else { return [] }
+        let year = today.prefix(4)
+        var months = (1...month).map {
+            Bar(date: "\(year)-" + String(format: "%02d", $0), total: 0)
+        }
+        func index(for date: String) -> Int? {
+            guard date.hasPrefix("\(year)-"), date <= today,
+                  let value = Int(date.dropFirst(5).prefix(2)), (1...month).contains(value) else { return nil }
+            return value - 1
+        }
+        for (date, models) in usage.dailyModels ?? [:] {
+            guard let i = index(for: date) else { continue }
+            for entry in models.values {
+                months[i].total += entry.input + entry.cache + entry.output
+            }
+        }
+        for cost in costs ?? [] {
+            guard let i = index(for: cost.date) else { continue }
+            months[i].amountUsd = (months[i].amountUsd ?? 0) + cost.estimate.amountUsd
+        }
+        return months
+    }
+
+    let bars: [Bar]
+    let hasCosts: Bool
+    let showMonthLabels: Bool
     let showWeekdayLabels: Bool
     /// token 数量格式化(复用 PanelView 的 fmt)
     let format: (Int) -> String
@@ -28,9 +68,9 @@ struct UsageChartCard: View {
 
     @AppStorage("usageChartMetric") private var chartMetric = "tokens"
     @State private var hoveredRow: String? = nil
-    @State private var hoveredDay: HeatDay? = nil
+    @State private var hoveredDate: String? = nil
 
-    private var usesCost: Bool { chartMetric == "cost" && costDays != nil }
+    private var usesCost: Bool { chartMetric == "cost" && hasCosts }
 
     /// 类别色板:系统色自动适配深浅色;最后一个是"其他"的灰
     private static let palette: [Color] = [
@@ -69,8 +109,8 @@ struct UsageChartCard: View {
             if let composition {
                 compositionView(composition)
             }
-            if !days.isEmpty {
-                dailyBars
+            if !bars.isEmpty {
+                periodBars
             }
         }
     }
@@ -176,28 +216,27 @@ struct UsageChartCard: View {
         }
     }
 
-    // MARK: 每日柱状图
+    // MARK: 每日或每月柱状图
 
-    private var dailyBars: some View {
-        let costs = Dictionary(uniqueKeysWithValues: (costDays ?? []).map { ($0.date, $0) })
-        let values = days.map { usesCost ? costs[$0.date]?.estimate.amountUsd ?? 0 : Double($0.total) }
+    private var periodBars: some View {
+        let values = bars.map { usesCost ? $0.amountUsd ?? 0 : Double($0.total) }
         let peak = max(1, values.max() ?? 1)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .bottom, spacing: 2) {
-                ForEach(Array(days.enumerated()), id: \.element.date) { index, day in
+                ForEach(Array(bars.enumerated()), id: \.element.date) { index, bar in
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(Color(nsColor: usesCost ? .systemGreen : .systemBlue)
-                            .opacity(day.date == todayKey ? 0.95 : 0.45))
+                            .opacity(bar.date == bars.last?.date ? 0.95 : 0.45))
                         .frame(maxWidth: .infinity)
                         .frame(height: max(3, 40 * values[index] / peak))
-                        .onHover { inside in hoveredDay = inside ? day : nil }
+                        .onHover { inside in hoveredDate = inside ? bar.date : nil }
                 }
             }
             .frame(height: 40, alignment: .bottom)
-            if showWeekdayLabels {
+            if showWeekdayLabels || showMonthLabels {
                 HStack(spacing: 2) {
-                    ForEach(days, id: \.date) { day in
-                        Text(Self.narrowWeekday(day.date))
+                    ForEach(bars, id: \.date) { bar in
+                        Text(showMonthLabels ? "\(Int(bar.date.suffix(2)) ?? 0)月" : Self.narrowWeekday(bar.date))
                             .font(.system(size: 8))
                             .foregroundColor(.secondary.opacity(0.7))
                             .frame(maxWidth: .infinity)
@@ -205,13 +244,13 @@ struct UsageChartCard: View {
                 }
             }
             HStack(spacing: 6) {
-                if costDays != nil {
+                if hasCosts {
                     metricButton("Token", tag: "tokens")
                     metricButton("费用", tag: "cost")
                 }
                 Spacer(minLength: 4)
-                if let day = hoveredDay {
-                    Text(dailyDetail(day, cost: costs[day.date]))
+                if let bar = bars.first(where: { $0.date == hoveredDate }) {
+                    Text(detail(bar))
                         .font(.system(size: 9, weight: .medium).monospacedDigit())
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -234,12 +273,12 @@ struct UsageChartCard: View {
         .buttonStyle(.plain)
     }
 
-    private func dailyDetail(_ day: HeatDay, cost: CostDay?) -> String {
-        guard day.total > 0 else { return "\(day.date) · 无用量" }
-        guard usesCost else { return "\(day.date) · \(format(day.total)) tokens" }
-        guard let cost else { return "\(day.date) · 暂无报价" }
-        guard cost.estimate.amountUsd > 0 else { return "\(day.date) · 未计价" }
-        return "\(day.date) · \(formatCost(cost.estimate.amountUsd))"
+    private func detail(_ bar: Bar) -> String {
+        guard bar.total > 0 else { return "\(bar.date) · 无用量" }
+        guard usesCost else { return "\(bar.date) · \(format(bar.total)) tokens" }
+        guard let amount = bar.amountUsd else { return "\(bar.date) · 暂无报价" }
+        guard amount > 0 else { return "\(bar.date) · 未计价" }
+        return "\(bar.date) · \(formatCost(amount))"
     }
 
     private static let weekdayFormatter: DateFormatter = {

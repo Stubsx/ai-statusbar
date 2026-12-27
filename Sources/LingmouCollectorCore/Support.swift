@@ -89,6 +89,12 @@ enum DateSupport {
         return formatter.string(from: Date(timeIntervalSince1970: timestamp))
     }
 
+    /// localDay 的 yyyy-MM-dd 键按字典序即为本地日历顺序。
+    static func yearToDate(_ dates: some Sequence<String>, through today: String) -> [String] {
+        let start = "\(today.prefix(4))-01-01"
+        return dates.filter { $0 >= start && $0 <= today }
+    }
+
     static func displayDay(_ date: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")

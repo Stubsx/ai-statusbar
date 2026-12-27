@@ -14,7 +14,7 @@ struct PanelView: View {
     @AppStorage("panelTab") private var tab = "status"
     /// 用量/活跃的统计范围：all=全部同步设备（默认） local=仅本机
     @AppStorage("usageScope") private var usageScope = "all"
-    /// 用量时间范围：today=今日（默认） 7d=近七日 30d=近30日
+    /// 用量时间范围：today=今日（默认） 7d=近七日 30d=近30日 year=今年
     @AppStorage("usageRange") private var usageRange = "today"
     @AppStorage("usageBreakdown") private var usageBreakdown = "tools"
     @AppStorage("usageCurrency") private var usageCurrency = "cny"
@@ -49,12 +49,13 @@ struct PanelView: View {
         segmentButton(title, tag: tag, selection: $usageScope)
     }
 
-    /// 用量时间范围切换：今日 / 近七日 / 近30日（近七日、近30日窗口均含今日）
+    /// 用量时间范围切换：今日 / 近七日 / 近30日 / 今年（均含今日）
     private var rangeSwitch: some View {
         HStack(spacing: 0) {
             rangeButton("今日", tag: "today")
             rangeButton("近七日", tag: "7d")
             rangeButton("近30日", tag: "30d")
+            rangeButton("今年", tag: "year")
         }
         .background(Capsule().fill(Color.primary.opacity(0.08)))
         .clipShape(Capsule())
@@ -78,19 +79,21 @@ struct PanelView: View {
                     Capsule().fill(selection.wrappedValue == tag ? Color.primary.opacity(0.12) : .clear))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selection.wrappedValue == tag ? .isSelected : [])
     }
 
     /// 当前所选时间范围的分工具用量；旧版 JSON 无聚合字段时返回 nil 走"统计中"分支
-    private var rangeEntries: (tools: [String: UsageEntry], total: UsageEntry)? {
+    private var rangeEntries: UsageRange? {
         guard let u = usageForDisplay else { return nil }
         switch usageRange {
-        case "7d": return u.weekly.map { ($0.tools, $0.total) }
-        case "30d": return u.monthly.map { ($0.tools, $0.total) }
-        default: return (u.tools, u.total)
+        case "7d": return u.weekly
+        case "30d": return u.monthly
+        case "year": return u.yearly
+        default: return UsageRange(tools: u.tools, models: u.models, total: u.total)
         }
     }
 
-    /// 时间范围的日期说明：今日显示当天，近七日/近30日显示起止区间
+    /// 时间范围的日期说明：今日显示当天，其余显示起止区间
     private var rangeSubtitle: String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
@@ -98,6 +101,9 @@ struct PanelView: View {
         let today = Date()
         guard usageRange != "today" else {
             return usageForDisplay?.date ?? formatter.string(from: today)
+        }
+        if usageRange == "year" {
+            return "1月1日 ~ \(usageForDisplay?.date ?? formatter.string(from: today))"
         }
         let span = usageRange == "7d" ? 6 : 29
         guard let start = Calendar.current.date(byAdding: .day, value: -span, to: today) else {
@@ -221,15 +227,6 @@ struct PanelView: View {
         }.padding(.vertical, 4)
     }
 
-    private var rangeModels: [String: UsageEntry]? {
-        guard let usage = usageForDisplay else { return nil }
-        switch usageRange {
-        case "7d": return usage.weekly?.models
-        case "30d": return usage.monthly?.models
-        default: return usage.models
-        }
-    }
-
     private var costPeriods: CostPeriods? {
         usageScope == "all" && syncAvailable
             ? store.data?.cost?.merged : store.data?.cost?.local
@@ -239,17 +236,17 @@ struct PanelView: View {
         switch usageRange {
         case "7d": return costPeriods?.weekly
         case "30d": return costPeriods?.monthly
+        case "year": return costPeriods?.yearly
         default: return costPeriods?.today
         }
     }
-
-    private var rangeDailyCosts: [CostDay]? { costPeriods?.daily }
 
     private func rangeToolCost(_ key: String) -> Double? {
         let estimate: CostEstimate?
         switch usageRange {
         case "7d": estimate = costPeriods?.weeklyByTool?[key]
         case "30d": estimate = costPeriods?.monthlyByTool?[key]
+        case "year": estimate = costPeriods?.yearlyByTool?[key]
         default: estimate = costPeriods?.todayByTool?[key]
         }
         guard let estimate, estimate.pricedTokens > 0 else { return nil }
@@ -322,14 +319,14 @@ struct PanelView: View {
     }
 
     /// 用量明细列表(原数字行视图)
-    private func usageList(entries: (tools: [String: UsageEntry], total: UsageEntry)) -> some View {
+    private func usageList(entries: UsageRange) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             usageRow("总计", entries.total,
                      estimatedUSD: rangeCost?.amountUsd,
                      showEstimate: store.settings.priceEstimatesEnabled)
             Divider().background(Color.primary.opacity(0.1))
             // 按工具总用量（输入+缓存+输出）从高到低排序
-            let sortedTools = (usageBreakdown == "models" ? (rangeModels ?? [:]) : entries.tools).sorted { lhs, rhs in
+            let sortedTools = (usageBreakdown == "models" ? (entries.models ?? [:]) : entries.tools).sorted { lhs, rhs in
                 let l = lhs.value.input + lhs.value.output + lhs.value.cache
                 let r = rhs.value.input + rhs.value.output + rhs.value.cache
                 return l > r
@@ -341,16 +338,16 @@ struct PanelView: View {
                     showEstimate: store.settings.priceEstimatesEnabled,
                     inlineEstimate: usageBreakdown == "tools")
             }
-            if usageBreakdown == "models" && (rangeModels ?? [:]).isEmpty {
+            if usageBreakdown == "models" && (entries.models ?? [:]).isEmpty {
                 Text("此时间范围暂无模型明细").font(.system(size: 11)).foregroundColor(.secondary)
             }
             syncSummary
         }
     }
 
-    /// 用量图表视图:占比堆叠条 + 图例 + 每日 Token／费用柱状图
-    private func usageChart(entries: (tools: [String: UsageEntry], total: UsageEntry)) -> some View {
-        let source = usageBreakdown == "models" ? (rangeModels ?? [:]) : entries.tools
+    /// 用量图表视图:占比堆叠条 + 图例 + 每日或每月 Token／费用柱状图
+    private func usageChart(entries: UsageRange) -> some View {
+        let source = usageBreakdown == "models" ? (entries.models ?? [:]) : entries.tools
         let sorted = source.sorted {
             ($0.value.input + $0.value.output + $0.value.cache)
                 > ($1.value.input + $1.value.output + $1.value.cache)
@@ -372,20 +369,20 @@ struct PanelView: View {
         if showCost, let cost = rangeCost {
             summary += " · \(estimatedCostText(cost.amountUsd))"
         }
-        let heat = (usageForDisplay?.heatmap ?? []).filter { !$0.future }
-            .sorted { $0.date < $1.date }
-        let windowDays = usageRange == "today" ? [] : Array(heat.suffix(usageRange == "7d" ? 7 : 30))
+        let costs = showCost ? costPeriods?.daily : nil
+        let bars = usageForDisplay.map { UsageChartCard.bars(for: $0, range: usageRange, costs: costs) } ?? []
         return VStack(alignment: .leading, spacing: 0) {
             UsageChartCard(
                 summary: summary,
                 rows: rows,
                 composition: usageRange == "today" ? entries.total : nil,
-                days: windowDays,
-                costDays: rangeDailyCosts,
-                todayKey: todayKey,
+                bars: bars,
+                hasCosts: costs != nil,
+                showMonthLabels: usageRange == "year",
                 showWeekdayLabels: usageRange == "7d",
                 format: { fmt($0) },
                 formatCost: { estimatedCostText($0) })
+            .id(usageRange)
             syncSummary
         }
         .contentShape(Rectangle())

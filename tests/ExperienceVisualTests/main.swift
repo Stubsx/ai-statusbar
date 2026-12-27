@@ -851,6 +851,43 @@ func renderExperience() throws {
     chartStore.data = try decoder.decode(StatusData.self, from: Data(chartFixture.utf8))
     assert(chartStore.data?.usage?.dailyModels?.count == 35)
     assert(chartStore.data?.cost?.local?.daily?.count == 35)
+    // 固定跨年样本，热力图仅有当天，验证全年图表取完整每日记录并保留空月份。
+    let yearStore = StatusStore(collectorPath: nil, settings: settings,
+                                storageDirectory: temporary.appendingPathComponent("year"))
+    let yearDays = [("2023-12-31", 99), ("2024-01-01", 4), ("2024-02-29", 8),
+                    ("2024-04-05", 12), ("2024-05-12", 15), ("2024-06-24", 9),
+                    ("2024-07-03", 14), ("2024-08-02", 20), ("2024-09-10", 16),
+                    ("2024-10-18", 21), ("2024-11-02", 28), ("2024-12-02", 11),
+                    ("2024-12-30", 12), ("2024-12-31", 99)]
+    let yearModels = yearDays.map { date, factor in
+        "\"\(date)\":{\"sample\":{\"input\":\(1_620_000*factor),\"output\":\(265_000*factor),\"cache\":\(8_020_000*factor)}}"
+    }.joined(separator: ",")
+    func yearCost(_ factor: Int) -> String {
+        """
+        {"amount_usd":\(3.86*Double(factor)),"priced_tokens":\(9_000_000*factor),"total_tokens":\(9_905_000*factor),
+         "by_model_usd":{"gpt-6.1-sol":\(2.91*Double(factor)),"kimi-k3":\(0.62*Double(factor)),"glm-5.3":\(0.33*Double(factor))},
+         "unpriced_models":["codex-auto-review","glm-5.3-flash"]}
+        """
+    }
+    let yearCosts = yearDays.map { date, factor in
+        "{\"date\":\"\(date)\",\"estimate\":\(yearCost(factor))}"
+    }.joined(separator: ",")
+    let yearFixture = """
+        {"updated_at":"12:00:00","tools":[],
+         "usage":{"date":"12月30日",\(scaled(12)),"yearly":{\(scaled(170))},
+           "heatmap":[{"date":"2024-12-30","total":118860000,"future":false}],
+           "daily_models":{\(yearModels)}},
+         "cost":{"source":"OpenRouter","price_updated_at":1790128800,"usd_to_cny":7.1,
+           "local":{"today":\(yearCost(12)),"yearly":\(yearCost(170)),"daily":[\(yearCosts)]}}}
+        """
+    yearStore.data = try decoder.decode(StatusData.self, from: Data(yearFixture.utf8))
+    let yearBars = UsageChartCard.bars(for: yearStore.data!.usage!, range: "year",
+                                       costs: yearStore.data?.cost?.local?.daily)
+    assert(yearBars.count == 12 && yearBars[2].total == 0)
+    assert(yearBars.first?.total == 4 * 9_905_000 && yearBars.last?.total == 23 * 9_905_000)
+    assert(yearBars.reduce(0) { $0 + $1.total } == 170 * 9_905_000)
+    assert(abs(yearBars.reduce(0) { $0 + ($1.amountUsd ?? 0) } - 170 * 3.86) < 0.00001)
+
     for (name, range, breakdown, mode, metric, scheme) in [
         ("usage-chart-today-light", "today", "models", "chart", "tokens", ColorScheme.light),
         ("usage-chart-tools-dark", "today", "tools", "chart", "tokens", ColorScheme.dark),
@@ -858,6 +895,9 @@ func renderExperience() throws {
         ("usage-chart-7d-cost-light", "7d", "models", "chart", "cost", ColorScheme.light),
         ("usage-chart-30d-light", "30d", "models", "chart", "tokens", ColorScheme.light),
         ("usage-chart-30d-cost-dark", "30d", "models", "chart", "cost", ColorScheme.dark),
+        ("usage-chart-year-light", "year", "models", "chart", "tokens", ColorScheme.light),
+        ("usage-chart-year-cost-dark", "year", "models", "chart", "cost", ColorScheme.dark),
+        ("usage-list-year-light", "year", "tools", "list", "tokens", ColorScheme.light),
         ("usage-list-light", "today", "models", "list", "tokens", ColorScheme.light),
     ] {
         let suite = "io.github.stubsx.lingmou.visual.\(UUID().uuidString)"
@@ -868,9 +908,10 @@ func renderExperience() throws {
         defaults.set(breakdown, forKey: "usageBreakdown")
         defaults.set(mode, forKey: "usageViewMode")
         defaults.set(metric, forKey: "usageChartMetric")
-        try save(name, content: PanelView(store: chartStore).defaultAppStorage(defaults)
+        let size = try save(name, content: PanelView(store: range == "year" ? yearStore : chartStore).defaultAppStorage(defaults)
             .background(scheme == .light ? Color.white : Color(red: 0.09, green: 0.11, blue: 0.16)),
                  scheme: scheme)
+        assert(size.width == PanelView.panelWidth && size.height <= 430)
     }
     settings.priceEstimatesEnabled = false
     let overviewStore = StatusStore(collectorPath: nil, settings: settings,

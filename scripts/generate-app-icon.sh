@@ -1,5 +1,5 @@
 #!/bin/bash
-# 从晴蓝绘制代码生成静态 App 图标，所有尺寸均来自同一张 1024px 源图。
+# 绘制蓝色玻璃球 App 图标，所有尺寸均来自同一张 1024px 源图。
 set -euo pipefail
 TASK_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TASK_OUTPUT="$TASK_ROOT/output/app-icon"

@@ -277,6 +277,37 @@ final class UsageSyncTests: XCTestCase {
         XCTAssertEqual(usage.monthly?.total.input, 1115)
     }
 
+    func testYearToDateIncludesJanuaryAndLeapDayAcrossDevices() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2024, month: 12, day: 30, hour: 12)))
+        let daily = UsageSync.mergedDaily([
+            [
+                day("2023-12-31", "kimi", model: "k3", input: 1000),
+                day("2024-01-01", "kimi", model: "k3", input: 10),
+                day("2024-02-29", "kimi", model: "k3", input: 20),
+                day("2024-12-31", "kimi", model: "k3", input: 2000),
+            ],
+            [day("2024-12-30", "hermes", model: "kimi-k3", input: 30)],
+        ])
+        let usage = UsageCollector.usageData(from: daily, now: now.timeIntervalSince1970)
+        let year = try XCTUnwrap(usage.yearly)
+        XCTAssertEqual(year.total, UsageEntry(input: 60, output: 6, cache: 9))
+        XCTAssertEqual(year.tools["kimi"]?.input, 30)
+        XCTAssertEqual(year.tools["hermes"]?.input, 30)
+        XCTAssertEqual(year.models?["kimi-k3"], year.total)
+        let prices = ["moonshotai/kimi-k3": ModelUnitPrice(input: 1, output: 0, cacheRead: 0)]
+        let costs = try XCTUnwrap(ModelPricing.periods(for: usage, prices: prices))
+        XCTAssertEqual(costs.yearly?.amountUsd, 60)
+        XCTAssertEqual(costs.yearlyByTool?["kimi"]?.amountUsd, 30)
+        XCTAssertEqual(costs.yearlyByTool?["hermes"]?.amountUsd, 30)
+
+        let january = try XCTUnwrap(calendar.date(from: DateComponents(year: 2024, month: 1, day: 1, hour: 12)))
+        let newYear = UsageCollector.usageData(from: daily, now: january.timeIntervalSince1970)
+        XCTAssertEqual(newYear.yearly?.total, newYear.total)
+        XCTAssertEqual(newYear.yearly?.total.input, 10)
+        XCTAssertEqual(newYear.weekly?.total.input, 1010)
+    }
+
     func testStatusDataEncodesSyncFieldsWithSnakeCase() throws {
         let usage = UsageCollector.usageData(
             from: MergedDaily(), now: Date().timeIntervalSince1970)

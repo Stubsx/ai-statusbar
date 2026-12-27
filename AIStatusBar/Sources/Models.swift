@@ -133,6 +133,7 @@ struct UsageData: Codable {
     let heatmax: Int?
     let weekly: UsageRange?   // 近七日（含今日）；旧版 JSON 无此字段时为 nil
     let monthly: UsageRange?  // 近30日（含今日）
+    let yearly: UsageRange?   // 今年 1 月 1 日至今日
     let dailyModels: [String: [String: UsageEntry]]?  // 逐日费用图表；旧版 JSON 为 nil
     var dailyToolModels: [String: [String: [String: UsageEntry]]]? = nil  // 分工具费用；旧版为 nil
     let speed: UsageSpeedData?  // 本机请求级速度；不参与多设备同步
@@ -155,10 +156,12 @@ struct CostPeriods: Codable {
     let today: CostEstimate
     let weekly: CostEstimate?
     let monthly: CostEstimate?
+    let yearly: CostEstimate?
     let daily: [CostDay]?
     var todayByTool: [String: CostEstimate]? = nil
     var weeklyByTool: [String: CostEstimate]? = nil
     var monthlyByTool: [String: CostEstimate]? = nil
+    var yearlyByTool: [String: CostEstimate]? = nil
 }
 
 struct CostData: Codable {

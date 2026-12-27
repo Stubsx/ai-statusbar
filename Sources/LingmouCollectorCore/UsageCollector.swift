@@ -319,7 +319,7 @@ struct UsageCollector {
             }
     }
 
-    /// 由 date → 工具/模型 → 计数 构建 UsageData：今日分工具与分模型视图 + 滚动窗口聚合 + 热力图。
+    /// 由 date → 工具/模型 → 计数 构建 UsageData：今日分工具与分模型视图 + 时间范围聚合 + 热力图。
     /// 本机 sqlite 与多设备合并共用这一入口，保证两套视图的口径一致。
     static func usageData(
         from daily: MergedDaily, now: TimeInterval, speed: UsageSpeedData? = nil
@@ -348,6 +348,7 @@ struct UsageCollector {
             models: models,
             weekly: rollingRange(days: 7, from: daily, now: now),
             monthly: rollingRange(days: 30, from: daily, now: now),
+            yearly: range(dates: DateSupport.yearToDate(daily.byTool.keys, through: today), from: daily),
             dailyModels: daily.byModel,
             dailyToolModels: daily.byToolModel,
             speed: speed
@@ -360,14 +361,18 @@ struct UsageCollector {
     ) -> UsageRange {
         let calendar = Calendar.current
         let todayDate = calendar.startOfDay(for: Date(timeIntervalSince1970: now))
+        let dates = (0..<max(1, days)).compactMap { offset in
+            calendar.date(byAdding: .day, value: -offset, to: todayDate)
+                .map { DateSupport.localDay($0.timeIntervalSince1970) }
+        }
+        return range(dates: dates, from: daily)
+    }
+
+    private static func range(dates: [String], from daily: MergedDaily) -> UsageRange {
         var tools: [String: UsageEntry] = [:]
         var models: [String: UsageEntry] = [:]
         var total = UsageEntry()
-        for offset in 0..<max(1, days) {
-            guard let date = calendar.date(byAdding: .day, value: -offset, to: todayDate) else {
-                continue
-            }
-            let key = DateSupport.localDay(date.timeIntervalSince1970)
+        for key in dates {
             for (tool, entry) in daily.byTool[key] ?? [:] {
                 tools[tool, default: UsageEntry()].add(entry)
                 total.add(entry)
